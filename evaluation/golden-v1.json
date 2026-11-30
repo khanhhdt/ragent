@@ -1,0 +1,1157 @@
+{
+  "version": "golden-v1",
+  "cases": [
+    {
+      "id": "purchase-approval-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về thời hạn duyệt mua hàng là bao nhiêu?",
+      "expected": "48 giờ",
+      "relevant_titles": [
+        "purchase-approval.txt"
+      ]
+    },
+    {
+      "id": "purchase-approval-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết thời hạn duyệt mua hàng theo chính sách nội bộ.",
+      "expected": "48 giờ",
+      "relevant_titles": [
+        "purchase-approval.txt"
+      ]
+    },
+    {
+      "id": "purchase-approval-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the purchase approval deadline?",
+      "expected": "48 hours",
+      "relevant_titles": [
+        "purchase-approval.txt"
+      ]
+    },
+    {
+      "id": "purchase-approval-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the purchase approval deadline.",
+      "expected": "48 hours",
+      "relevant_titles": [
+        "purchase-approval.txt"
+      ]
+    },
+    {
+      "id": "remote-work-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về hạn mức làm từ xa là bao nhiêu?",
+      "expected": "2 ngày mỗi tuần",
+      "relevant_titles": [
+        "remote-work.txt"
+      ]
+    },
+    {
+      "id": "remote-work-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết hạn mức làm từ xa theo chính sách nội bộ.",
+      "expected": "2 ngày mỗi tuần",
+      "relevant_titles": [
+        "remote-work.txt"
+      ]
+    },
+    {
+      "id": "remote-work-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the remote work allowance?",
+      "expected": "2 days per week",
+      "relevant_titles": [
+        "remote-work.txt"
+      ]
+    },
+    {
+      "id": "remote-work-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the remote work allowance.",
+      "expected": "2 days per week",
+      "relevant_titles": [
+        "remote-work.txt"
+      ]
+    },
+    {
+      "id": "travel-meals-1",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về mức ăn công tác là bao nhiêu?",
+      "expected": "450.000 VND",
+      "relevant_titles": [
+        "travel-meals.txt"
+      ]
+    },
+    {
+      "id": "travel-meals-2",
+      "language": "vi",
+      "split": "test",
+      "question": "Tôi muốn biết mức ăn công tác theo chính sách nội bộ.",
+      "expected": "450.000 VND",
+      "relevant_titles": [
+        "travel-meals.txt"
+      ]
+    },
+    {
+      "id": "travel-meals-3",
+      "language": "en",
+      "split": "test",
+      "question": "What is the travel meal allowance?",
+      "expected": "450,000 VND",
+      "relevant_titles": [
+        "travel-meals.txt"
+      ]
+    },
+    {
+      "id": "travel-meals-4",
+      "language": "en",
+      "split": "test",
+      "question": "Find the policy value for the travel meal allowance.",
+      "expected": "450,000 VND",
+      "relevant_titles": [
+        "travel-meals.txt"
+      ]
+    },
+    {
+      "id": "backup-retention-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về thời hạn lưu bản sao lưu là bao nhiêu?",
+      "expected": "35 ngày",
+      "relevant_titles": [
+        "backup-retention.txt"
+      ]
+    },
+    {
+      "id": "backup-retention-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết thời hạn lưu bản sao lưu theo chính sách nội bộ.",
+      "expected": "35 ngày",
+      "relevant_titles": [
+        "backup-retention.txt"
+      ]
+    },
+    {
+      "id": "backup-retention-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the backup retention period?",
+      "expected": "35 days",
+      "relevant_titles": [
+        "backup-retention.txt"
+      ]
+    },
+    {
+      "id": "backup-retention-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the backup retention period.",
+      "expected": "35 days",
+      "relevant_titles": [
+        "backup-retention.txt"
+      ]
+    },
+    {
+      "id": "password-reset-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về thời hạn liên kết đặt lại mật khẩu là bao nhiêu?",
+      "expected": "20 phút",
+      "relevant_titles": [
+        "password-reset.txt"
+      ]
+    },
+    {
+      "id": "password-reset-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết thời hạn liên kết đặt lại mật khẩu theo chính sách nội bộ.",
+      "expected": "20 phút",
+      "relevant_titles": [
+        "password-reset.txt"
+      ]
+    },
+    {
+      "id": "password-reset-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the password reset link expiry?",
+      "expected": "20 minutes",
+      "relevant_titles": [
+        "password-reset.txt"
+      ]
+    },
+    {
+      "id": "password-reset-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the password reset link expiry.",
+      "expected": "20 minutes",
+      "relevant_titles": [
+        "password-reset.txt"
+      ]
+    },
+    {
+      "id": "expense-receipts-1",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về hạn nộp hóa đơn là bao nhiêu?",
+      "expected": "7 ngày làm việc",
+      "relevant_titles": [
+        "expense-receipts.txt"
+      ]
+    },
+    {
+      "id": "expense-receipts-2",
+      "language": "vi",
+      "split": "test",
+      "question": "Tôi muốn biết hạn nộp hóa đơn theo chính sách nội bộ.",
+      "expected": "7 ngày làm việc",
+      "relevant_titles": [
+        "expense-receipts.txt"
+      ]
+    },
+    {
+      "id": "expense-receipts-3",
+      "language": "en",
+      "split": "test",
+      "question": "What is the expense receipt submission deadline?",
+      "expected": "7 business days",
+      "relevant_titles": [
+        "expense-receipts.txt"
+      ]
+    },
+    {
+      "id": "expense-receipts-4",
+      "language": "en",
+      "split": "test",
+      "question": "Find the policy value for the expense receipt submission deadline.",
+      "expected": "7 business days",
+      "relevant_titles": [
+        "expense-receipts.txt"
+      ]
+    },
+    {
+      "id": "office-hours-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về giờ mở cửa văn phòng là bao nhiêu?",
+      "expected": "08:30",
+      "relevant_titles": [
+        "office-hours.txt"
+      ]
+    },
+    {
+      "id": "office-hours-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết giờ mở cửa văn phòng theo chính sách nội bộ.",
+      "expected": "08:30",
+      "relevant_titles": [
+        "office-hours.txt"
+      ]
+    },
+    {
+      "id": "office-hours-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the office opening time?",
+      "expected": "08:30",
+      "relevant_titles": [
+        "office-hours.txt"
+      ]
+    },
+    {
+      "id": "office-hours-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the office opening time.",
+      "expected": "08:30",
+      "relevant_titles": [
+        "office-hours.txt"
+      ]
+    },
+    {
+      "id": "support-hours-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về giờ bắt đầu hỗ trợ cuối tuần là bao nhiêu?",
+      "expected": "09:15",
+      "relevant_titles": [
+        "support-hours.txt"
+      ]
+    },
+    {
+      "id": "support-hours-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết giờ bắt đầu hỗ trợ cuối tuần theo chính sách nội bộ.",
+      "expected": "09:15",
+      "relevant_titles": [
+        "support-hours.txt"
+      ]
+    },
+    {
+      "id": "support-hours-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the weekend support start time?",
+      "expected": "09:15",
+      "relevant_titles": [
+        "support-hours.txt"
+      ]
+    },
+    {
+      "id": "support-hours-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the weekend support start time.",
+      "expected": "09:15",
+      "relevant_titles": [
+        "support-hours.txt"
+      ]
+    },
+    {
+      "id": "equipment-return-1",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về hạn trả thiết bị là bao nhiêu?",
+      "expected": "3 ngày làm việc",
+      "relevant_titles": [
+        "equipment-return.txt"
+      ]
+    },
+    {
+      "id": "equipment-return-2",
+      "language": "vi",
+      "split": "test",
+      "question": "Tôi muốn biết hạn trả thiết bị theo chính sách nội bộ.",
+      "expected": "3 ngày làm việc",
+      "relevant_titles": [
+        "equipment-return.txt"
+      ]
+    },
+    {
+      "id": "equipment-return-3",
+      "language": "en",
+      "split": "test",
+      "question": "What is the equipment return deadline?",
+      "expected": "3 business days",
+      "relevant_titles": [
+        "equipment-return.txt"
+      ]
+    },
+    {
+      "id": "equipment-return-4",
+      "language": "en",
+      "split": "test",
+      "question": "Find the policy value for the equipment return deadline.",
+      "expected": "3 business days",
+      "relevant_titles": [
+        "equipment-return.txt"
+      ]
+    },
+    {
+      "id": "security-incident-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về hạn báo cáo sự cố bảo mật là bao nhiêu?",
+      "expected": "30 phút",
+      "relevant_titles": [
+        "security-incident.txt"
+      ]
+    },
+    {
+      "id": "security-incident-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết hạn báo cáo sự cố bảo mật theo chính sách nội bộ.",
+      "expected": "30 phút",
+      "relevant_titles": [
+        "security-incident.txt"
+      ]
+    },
+    {
+      "id": "security-incident-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the security incident reporting deadline?",
+      "expected": "30 minutes",
+      "relevant_titles": [
+        "security-incident.txt"
+      ]
+    },
+    {
+      "id": "security-incident-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the security incident reporting deadline.",
+      "expected": "30 minutes",
+      "relevant_titles": [
+        "security-incident.txt"
+      ]
+    },
+    {
+      "id": "expense-audit-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về chu kỳ kiểm toán chi phí là bao nhiêu?",
+      "expected": "mỗi quý",
+      "relevant_titles": [
+        "expense-audit.txt"
+      ]
+    },
+    {
+      "id": "expense-audit-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết chu kỳ kiểm toán chi phí theo chính sách nội bộ.",
+      "expected": "mỗi quý",
+      "relevant_titles": [
+        "expense-audit.txt"
+      ]
+    },
+    {
+      "id": "expense-audit-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the expense audit frequency?",
+      "expected": "every quarter",
+      "relevant_titles": [
+        "expense-audit.txt"
+      ]
+    },
+    {
+      "id": "expense-audit-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the expense audit frequency.",
+      "expected": "every quarter",
+      "relevant_titles": [
+        "expense-audit.txt"
+      ]
+    },
+    {
+      "id": "trial-licenses-1",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về thời hạn bản quyền dùng thử là bao nhiêu?",
+      "expected": "14 ngày",
+      "relevant_titles": [
+        "trial-licenses.txt"
+      ]
+    },
+    {
+      "id": "trial-licenses-2",
+      "language": "vi",
+      "split": "test",
+      "question": "Tôi muốn biết thời hạn bản quyền dùng thử theo chính sách nội bộ.",
+      "expected": "14 ngày",
+      "relevant_titles": [
+        "trial-licenses.txt"
+      ]
+    },
+    {
+      "id": "trial-licenses-3",
+      "language": "en",
+      "split": "test",
+      "question": "What is the trial license duration?",
+      "expected": "14 days",
+      "relevant_titles": [
+        "trial-licenses.txt"
+      ]
+    },
+    {
+      "id": "trial-licenses-4",
+      "language": "en",
+      "split": "test",
+      "question": "Find the policy value for the trial license duration.",
+      "expected": "14 days",
+      "relevant_titles": [
+        "trial-licenses.txt"
+      ]
+    },
+    {
+      "id": "meeting-rooms-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về giới hạn đặt phòng họp là bao nhiêu?",
+      "expected": "90 phút",
+      "relevant_titles": [
+        "meeting-rooms.txt"
+      ]
+    },
+    {
+      "id": "meeting-rooms-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết giới hạn đặt phòng họp theo chính sách nội bộ.",
+      "expected": "90 phút",
+      "relevant_titles": [
+        "meeting-rooms.txt"
+      ]
+    },
+    {
+      "id": "meeting-rooms-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the meeting room booking limit?",
+      "expected": "90 minutes",
+      "relevant_titles": [
+        "meeting-rooms.txt"
+      ]
+    },
+    {
+      "id": "meeting-rooms-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the meeting room booking limit.",
+      "expected": "90 minutes",
+      "relevant_titles": [
+        "meeting-rooms.txt"
+      ]
+    },
+    {
+      "id": "account-review-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về chu kỳ rà soát tài khoản là bao nhiêu?",
+      "expected": "60 ngày",
+      "relevant_titles": [
+        "account-review.txt"
+      ]
+    },
+    {
+      "id": "account-review-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết chu kỳ rà soát tài khoản theo chính sách nội bộ.",
+      "expected": "60 ngày",
+      "relevant_titles": [
+        "account-review.txt"
+      ]
+    },
+    {
+      "id": "account-review-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the account review frequency?",
+      "expected": "60 days",
+      "relevant_titles": [
+        "account-review.txt"
+      ]
+    },
+    {
+      "id": "account-review-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the account review frequency.",
+      "expected": "60 days",
+      "relevant_titles": [
+        "account-review.txt"
+      ]
+    },
+    {
+      "id": "desk-reservation-1",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về thời gian đặt chỗ ngồi trước là bao nhiêu?",
+      "expected": "5 ngày",
+      "relevant_titles": [
+        "desk-reservation.txt"
+      ]
+    },
+    {
+      "id": "desk-reservation-2",
+      "language": "vi",
+      "split": "test",
+      "question": "Tôi muốn biết thời gian đặt chỗ ngồi trước theo chính sách nội bộ.",
+      "expected": "5 ngày",
+      "relevant_titles": [
+        "desk-reservation.txt"
+      ]
+    },
+    {
+      "id": "desk-reservation-3",
+      "language": "en",
+      "split": "test",
+      "question": "What is the desk reservation lead time?",
+      "expected": "5 days",
+      "relevant_titles": [
+        "desk-reservation.txt"
+      ]
+    },
+    {
+      "id": "desk-reservation-4",
+      "language": "en",
+      "split": "test",
+      "question": "Find the policy value for the desk reservation lead time.",
+      "expected": "5 days",
+      "relevant_titles": [
+        "desk-reservation.txt"
+      ]
+    },
+    {
+      "id": "vendor-renewal-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về thời hạn báo gia hạn nhà cung cấp là bao nhiêu?",
+      "expected": "45 ngày",
+      "relevant_titles": [
+        "vendor-renewal.txt"
+      ]
+    },
+    {
+      "id": "vendor-renewal-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết thời hạn báo gia hạn nhà cung cấp theo chính sách nội bộ.",
+      "expected": "45 ngày",
+      "relevant_titles": [
+        "vendor-renewal.txt"
+      ]
+    },
+    {
+      "id": "vendor-renewal-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the vendor renewal notice period?",
+      "expected": "45 days",
+      "relevant_titles": [
+        "vendor-renewal.txt"
+      ]
+    },
+    {
+      "id": "vendor-renewal-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the vendor renewal notice period.",
+      "expected": "45 days",
+      "relevant_titles": [
+        "vendor-renewal.txt"
+      ]
+    },
+    {
+      "id": "course-budget-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về ngân sách học tập là bao nhiêu?",
+      "expected": "8.000.000 VND",
+      "relevant_titles": [
+        "course-budget.txt"
+      ]
+    },
+    {
+      "id": "course-budget-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết ngân sách học tập theo chính sách nội bộ.",
+      "expected": "8.000.000 VND",
+      "relevant_titles": [
+        "course-budget.txt"
+      ]
+    },
+    {
+      "id": "course-budget-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the training budget?",
+      "expected": "8,000,000 VND",
+      "relevant_titles": [
+        "course-budget.txt"
+      ]
+    },
+    {
+      "id": "course-budget-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the training budget.",
+      "expected": "8,000,000 VND",
+      "relevant_titles": [
+        "course-budget.txt"
+      ]
+    },
+    {
+      "id": "temporary-access-1",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về thời hạn quyền truy cập tạm thời là bao nhiêu?",
+      "expected": "72 giờ",
+      "relevant_titles": [
+        "temporary-access.txt"
+      ]
+    },
+    {
+      "id": "temporary-access-2",
+      "language": "vi",
+      "split": "test",
+      "question": "Tôi muốn biết thời hạn quyền truy cập tạm thời theo chính sách nội bộ.",
+      "expected": "72 giờ",
+      "relevant_titles": [
+        "temporary-access.txt"
+      ]
+    },
+    {
+      "id": "temporary-access-3",
+      "language": "en",
+      "split": "test",
+      "question": "What is the temporary access expiry?",
+      "expected": "72 hours",
+      "relevant_titles": [
+        "temporary-access.txt"
+      ]
+    },
+    {
+      "id": "temporary-access-4",
+      "language": "en",
+      "split": "test",
+      "question": "Find the policy value for the temporary access expiry.",
+      "expected": "72 hours",
+      "relevant_titles": [
+        "temporary-access.txt"
+      ]
+    },
+    {
+      "id": "file-transfer-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về giới hạn kích thước chuyển tệp là bao nhiêu?",
+      "expected": "250 MB",
+      "relevant_titles": [
+        "file-transfer.txt"
+      ]
+    },
+    {
+      "id": "file-transfer-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết giới hạn kích thước chuyển tệp theo chính sách nội bộ.",
+      "expected": "250 MB",
+      "relevant_titles": [
+        "file-transfer.txt"
+      ]
+    },
+    {
+      "id": "file-transfer-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the file transfer size limit?",
+      "expected": "250 MB",
+      "relevant_titles": [
+        "file-transfer.txt"
+      ]
+    },
+    {
+      "id": "file-transfer-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the file transfer size limit.",
+      "expected": "250 MB",
+      "relevant_titles": [
+        "file-transfer.txt"
+      ]
+    },
+    {
+      "id": "equipment-warranty-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về thời hạn bảo hành thiết bị là bao nhiêu?",
+      "expected": "18 tháng",
+      "relevant_titles": [
+        "equipment-warranty.txt"
+      ]
+    },
+    {
+      "id": "equipment-warranty-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết thời hạn bảo hành thiết bị theo chính sách nội bộ.",
+      "expected": "18 tháng",
+      "relevant_titles": [
+        "equipment-warranty.txt"
+      ]
+    },
+    {
+      "id": "equipment-warranty-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the equipment warranty term?",
+      "expected": "18 months",
+      "relevant_titles": [
+        "equipment-warranty.txt"
+      ]
+    },
+    {
+      "id": "equipment-warranty-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the equipment warranty term.",
+      "expected": "18 months",
+      "relevant_titles": [
+        "equipment-warranty.txt"
+      ]
+    },
+    {
+      "id": "expense-filing-1",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về kỳ hạn quyết toán công tác là bao nhiêu?",
+      "expected": "10 ngày làm việc",
+      "relevant_titles": [
+        "expense-filing.txt"
+      ]
+    },
+    {
+      "id": "expense-filing-2",
+      "language": "vi",
+      "split": "test",
+      "question": "Tôi muốn biết kỳ hạn quyết toán công tác theo chính sách nội bộ.",
+      "expected": "10 ngày làm việc",
+      "relevant_titles": [
+        "expense-filing.txt"
+      ]
+    },
+    {
+      "id": "expense-filing-3",
+      "language": "en",
+      "split": "test",
+      "question": "What is the travel expense settlement deadline?",
+      "expected": "10 business days",
+      "relevant_titles": [
+        "expense-filing.txt"
+      ]
+    },
+    {
+      "id": "expense-filing-4",
+      "language": "en",
+      "split": "test",
+      "question": "Find the policy value for the travel expense settlement deadline.",
+      "expected": "10 business days",
+      "relevant_titles": [
+        "expense-filing.txt"
+      ]
+    },
+    {
+      "id": "call-oncall-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về thời gian phản hồi trực sự cố là bao nhiêu?",
+      "expected": "12 phút",
+      "relevant_titles": [
+        "call-oncall.txt"
+      ]
+    },
+    {
+      "id": "call-oncall-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết thời gian phản hồi trực sự cố theo chính sách nội bộ.",
+      "expected": "12 phút",
+      "relevant_titles": [
+        "call-oncall.txt"
+      ]
+    },
+    {
+      "id": "call-oncall-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the on-call response time?",
+      "expected": "12 minutes",
+      "relevant_titles": [
+        "call-oncall.txt"
+      ]
+    },
+    {
+      "id": "call-oncall-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the on-call response time.",
+      "expected": "12 minutes",
+      "relevant_titles": [
+        "call-oncall.txt"
+      ]
+    },
+    {
+      "id": "visitor-pass-1",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về thời hạn thẻ khách là bao nhiêu?",
+      "expected": "8 giờ",
+      "relevant_titles": [
+        "visitor-pass.txt"
+      ]
+    },
+    {
+      "id": "visitor-pass-2",
+      "language": "vi",
+      "split": "tune",
+      "question": "Tôi muốn biết thời hạn thẻ khách theo chính sách nội bộ.",
+      "expected": "8 giờ",
+      "relevant_titles": [
+        "visitor-pass.txt"
+      ]
+    },
+    {
+      "id": "visitor-pass-3",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the visitor badge duration?",
+      "expected": "8 hours",
+      "relevant_titles": [
+        "visitor-pass.txt"
+      ]
+    },
+    {
+      "id": "visitor-pass-4",
+      "language": "en",
+      "split": "tune",
+      "question": "Find the policy value for the visitor badge duration.",
+      "expected": "8 hours",
+      "relevant_titles": [
+        "visitor-pass.txt"
+      ]
+    },
+    {
+      "id": "timesheet-lock-1",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về giờ khóa bảng công là bao nhiêu?",
+      "expected": "17:45",
+      "relevant_titles": [
+        "timesheet-lock.txt"
+      ]
+    },
+    {
+      "id": "timesheet-lock-2",
+      "language": "vi",
+      "split": "test",
+      "question": "Tôi muốn biết giờ khóa bảng công theo chính sách nội bộ.",
+      "expected": "17:45",
+      "relevant_titles": [
+        "timesheet-lock.txt"
+      ]
+    },
+    {
+      "id": "timesheet-lock-3",
+      "language": "en",
+      "split": "test",
+      "question": "What is the timesheet lock time?",
+      "expected": "17:45",
+      "relevant_titles": [
+        "timesheet-lock.txt"
+      ]
+    },
+    {
+      "id": "timesheet-lock-4",
+      "language": "en",
+      "split": "test",
+      "question": "Find the policy value for the timesheet lock time.",
+      "expected": "17:45",
+      "relevant_titles": [
+        "timesheet-lock.txt"
+      ]
+    },
+    {
+      "id": "unsupported-1-vi",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về tiền bồi thường thú cưng là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-1-en",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the pet insurance reimbursement?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-2-vi",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về hoàn tiền mua vé tàu vũ trụ là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-2-en",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the space flight refund?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-3-vi",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về ngày ra mắt dây chuyền xe điện là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-3-en",
+      "language": "en",
+      "split": "test",
+      "question": "What is the electric vehicle production launch date?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-4-vi",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về hạn sử dụng gói bảo hiểm nha khoa là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-4-en",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the dental insurance expiration?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-5-vi",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về điểm trúng tuyển chương trình sinh viên là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-5-en",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the student program admission score?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-6-vi",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về mức trợ cấp thuê nhà là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-6-en",
+      "language": "en",
+      "split": "test",
+      "question": "What is the housing subsidy amount?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-7-vi",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về hạn đóng phí đỗ xe tháng là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-7-en",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the monthly parking fee due date?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-8-vi",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về giá thay khóa căn hộ là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-8-en",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the apartment lock replacement price?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-9-vi",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về thời hạn hủy hội nghị mùa hè là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-9-en",
+      "language": "en",
+      "split": "test",
+      "question": "What is the summer conference cancellation deadline?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-10-vi",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về mức thưởng giới thiệu khách hàng là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-10-en",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the customer referral bonus?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-11-vi",
+      "language": "vi",
+      "split": "tune",
+      "question": "Quy định về ngân sách chuyển văn phòng sang Hà Nội là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-11-en",
+      "language": "en",
+      "split": "tune",
+      "question": "What is the office relocation budget for Hanoi?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-12-vi",
+      "language": "vi",
+      "split": "test",
+      "question": "Quy định về giá cước chuyển phát quốc tế là gì?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "unsupported-12-en",
+      "language": "en",
+      "split": "test",
+      "question": "What is the international shipping rates?",
+      "expected": "",
+      "relevant_titles": []
+    }
+  ]
+}

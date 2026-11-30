@@ -1,0 +1,175 @@
+{
+  "realm": "ragent",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "clients": [
+    {
+      "clientId": "ragent-web",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://localhost:3000/*",
+        "http://127.0.0.1:3000/*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "ragent-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "ragent-api",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "ragent-cli",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": [],
+      "webOrigins": [],
+      "attributes": {},
+      "protocolMappers": [
+        {
+          "name": "ragent-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "ragent-api",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "e8590e6b-6a97-5625-9963-8f461aadf365",
+      "username": "alice",
+      "firstName": "alice",
+      "lastName": "Demo",
+      "email": "alice@ragent.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ragent-demo",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "aff1c1d7-b427-57ce-96fa-b6b24af213d4",
+      "username": "linh",
+      "firstName": "linh",
+      "lastName": "Demo",
+      "email": "linh@ragent.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ragent-demo",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "def2abc7-7881-59d1-b305-eab382f0ee3e",
+      "username": "minh",
+      "firstName": "minh",
+      "lastName": "Demo",
+      "email": "minh@ragent.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ragent-demo",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "e07e14b5-efc3-5089-bfd8-9894be9088b5",
+      "username": "admin",
+      "firstName": "admin",
+      "lastName": "Demo",
+      "email": "admin@ragent.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ragent-demo",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "6a200749-f32c-581a-9784-0d15f745717a",
+      "username": "operator",
+      "firstName": "operator",
+      "lastName": "Demo",
+      "email": "operator@ragent.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ragent-demo",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "8a76777a-b94c-562f-a2e8-9f0d48fd10c2",
+      "username": "bob",
+      "firstName": "bob",
+      "lastName": "Demo",
+      "email": "bob@ragent.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ragent-demo",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "10a02855-faeb-5076-a288-912abc9d19f8",
+      "username": "beta-manager",
+      "firstName": "beta-manager",
+      "lastName": "Demo",
+      "email": "beta-manager@ragent.test",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ragent-demo",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

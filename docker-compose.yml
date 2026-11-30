@@ -1,0 +1,222 @@
+name: ragent
+
+x-app: &app
+  image: ${RAGENT_IMAGE:-ragent/backend:local}
+  build:
+    context: .
+    args:
+      INSTALL_MODELS: ${INSTALL_MODELS:-0}
+  environment: &app-env
+    DATABASE_URL: postgresql+psycopg://ragent:${POSTGRES_PASSWORD:-ragent-local}@postgres:5432/ragent
+    OIDC_ISSUER: ${OIDC_PUBLIC_URL:-http://localhost:8080}/realms/ragent
+    OIDC_JWKS_URL: http://keycloak:8080/realms/ragent/protocol/openid-connect/certs
+    S3_URL: http://seaweed:8333
+    S3_ACCESS_KEY: ${S3_ACCESS_KEY:-ragent}
+    S3_SECRET_KEY: ${S3_SECRET_KEY:-local-object-storage-key}
+    QDRANT_URL: http://qdrant:6333
+    OPENSEARCH_URL: http://opensearch:9200
+    INDEX_NAME: ${INDEX_NAME:-ragent_fake_chunks_v1}
+    EMBEDDER: ${EMBEDDER:-fake}
+    MODEL_REVISION: ${MODEL_REVISION:-fd1525a9fd15316a2d503bf26ab031a61d056e98}
+    ENABLE_RERANKER: ${ENABLE_RERANKER:-false}
+    RERANKER_MODEL: ${RERANKER_MODEL:-}
+    RERANKER_REVISION: ${RERANKER_REVISION:-}
+    CHAT_LIMIT_PER_MINUTE: ${CHAT_LIMIT_PER_MINUTE:-30}
+    UPLOAD_LIMIT_PER_MINUTE: ${UPLOAD_LIMIT_PER_MINUTE:-30}
+    OCR_ENABLED: ${OCR_ENABLED:-true}
+    LLM_MODE: ${LLM_MODE:-fake}
+    LLM_MODEL: ${LLM_MODEL:-}
+    LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    LLM_INPUT_USD_PER_MILLION: ${LLM_INPUT_USD_PER_MILLION:-0}
+    LLM_OUTPUT_USD_PER_MILLION: ${LLM_OUTPUT_USD_PER_MILLION:-0}
+    SANDBOX_URL: http://sandbox:8001
+    SANDBOX_TOKEN: ${SANDBOX_TOKEN:-local-sandbox-token}
+    DEMO_ALLOW_EXTERNAL_LLM: ${DEMO_ALLOW_EXTERNAL_LLM:-false}
+    OTEL_ENDPOINT: ${OTEL_ENDPOINT:-}
+    HF_HOME: /home/app/model-cache
+    HF_HUB_DISABLE_XET: "1"
+    OMP_NUM_THREADS: ${MODEL_CPU_THREADS:-2}
+  init: true
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ragent
+      POSTGRES_USER: ragent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ragent-local}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ragent", "-d", "ragent"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+
+  qdrant:
+    image: qdrant/qdrant:v1.15.5
+    volumes:
+      - qdrant:/qdrant/storage
+
+  opensearch:
+    image: opensearchproject/opensearch:3.3.2
+    environment:
+      discovery.type: single-node
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - opensearch:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent 'http://localhost:9200/_cluster/health?wait_for_status=yellow' || exit 1"]
+      interval: 6s
+      timeout: 5s
+      retries: 20
+
+  seaweed:
+    image: chrislusf/seaweedfs:4.06
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-ragent}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-local-object-storage-key}
+    volumes:
+      - s3:/data
+
+  identity-db:
+    image: postgres:17-alpine
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-ragent-local}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        psql -h postgres -U ragent -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+        SELECT 'CREATE DATABASE keycloak' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'keycloak')
+        \gexec
+        SQL
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.7
+    command: ["start-dev", "--import-realm", "--hostname=${OIDC_PUBLIC_URL:-http://localhost:8080}"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: ragent
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:-ragent-local}
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-local-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-local-keycloak-admin}
+    depends_on:
+      identity-db:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -ec 'exec 3<>/dev/tcp/127.0.0.1/9000;
+          printf "GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
+          head -n 1 <&3 | grep -q " 200 "'
+      interval: 5s
+      timeout: 4s
+      retries: 30
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"
+    volumes:
+      - ./infra/keycloak/ragent-realm.json:/opt/keycloak/data/import/ragent-realm.json:ro
+
+  migrate:
+    <<: *app
+    command: ["sh", "-ec", "alembic upgrade head && python -m ragent.bootstrap setup-workflows && python -m ragent.bootstrap seed-demo && python -m ragent.bootstrap provision"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      seaweed:
+        condition: service_started
+
+  api:
+    <<: *app
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - api_model_cache:/home/app/model-cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "ragent.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      sandbox:
+        condition: service_started
+    volumes:
+      - worker_model_cache:/home/app/model-cache
+
+  sandbox:
+    <<: *app
+    command: ["uvicorn", "ragent.sandbox:create_app", "--factory", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    image: ${RAGENT_WEB_IMAGE:-ragent/web:local}
+    build:
+      context: apps/web
+    environment:
+      OIDC_PUBLIC_URL: ${OIDC_PUBLIC_URL:-http://localhost:8080}
+    depends_on:
+      api:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:80"
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    profiles: ["observe"]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["observe"]
+    volumes:
+      - ./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    profiles: ["observe"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-grafana-admin}
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3001:3000"
+
+volumes:
+  postgres:
+  qdrant:
+  opensearch:
+  s3:
+  api_model_cache:
+  worker_model_cache:

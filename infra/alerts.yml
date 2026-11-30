@@ -1,0 +1,37 @@
+groups:
+  - name: ragent
+    rules:
+      - alert: RagentTargetDown
+        expr: up{job=~"ragent-.*"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: The API or worker metrics endpoint is down
+      - alert: RagentIngestionBacklog
+        expr: sum(ragent_jobs{status="queued",kind="ingest"}) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 100 ingestion jobs are waiting
+      - alert: RagentJobFailure
+        expr: sum(increase(ragent_jobs_failed_total[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: A job reached its terminal retry limit
+      - alert: RagentModelErrors
+        expr: sum(rate(ragent_operations_total{operation="model_request",outcome="error"}[5m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Model requests are repeatedly failing
+      - alert: RagentEvaluationBelowTarget
+        expr: ragent_evaluation_recall_at_10 < 0.85 or ragent_evaluation_citation_accuracy < 0.9
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Latest hybrid evaluation fell below a quality target

@@ -1,0 +1,101 @@
+{
+  "version": "corpus-v1",
+  "documents": [
+    {
+      "title": "purchase-approval.txt",
+      "text": "Chính sách nội bộ. Quy định về thời hạn duyệt mua hàng là 48 giờ.\n\nInternal policy. The purchase approval deadline is 48 hours.\n"
+    },
+    {
+      "title": "remote-work.txt",
+      "text": "Chính sách nội bộ. Quy định về hạn mức làm từ xa là 2 ngày mỗi tuần.\n\nInternal policy. The remote work allowance is 2 days per week.\n"
+    },
+    {
+      "title": "travel-meals.txt",
+      "text": "Chính sách nội bộ. Quy định về mức ăn công tác là 450.000 VND.\n\nInternal policy. The travel meal allowance is 450,000 VND.\n"
+    },
+    {
+      "title": "backup-retention.txt",
+      "text": "Chính sách nội bộ. Quy định về thời hạn lưu bản sao lưu là 35 ngày.\n\nInternal policy. The backup retention period is 35 days.\n"
+    },
+    {
+      "title": "password-reset.txt",
+      "text": "Chính sách nội bộ. Quy định về thời hạn liên kết đặt lại mật khẩu là 20 phút.\n\nInternal policy. The password reset link expiry is 20 minutes.\n"
+    },
+    {
+      "title": "expense-receipts.txt",
+      "text": "Chính sách nội bộ. Quy định về hạn nộp hóa đơn là 7 ngày làm việc.\n\nInternal policy. The expense receipt submission deadline is 7 business days.\n"
+    },
+    {
+      "title": "office-hours.txt",
+      "text": "Chính sách nội bộ. Quy định về giờ mở cửa văn phòng là 08:30.\n\nInternal policy. The office opening time is 08:30.\n"
+    },
+    {
+      "title": "support-hours.txt",
+      "text": "Chính sách nội bộ. Quy định về giờ bắt đầu hỗ trợ cuối tuần là 09:15.\n\nInternal policy. The weekend support start time is 09:15.\n"
+    },
+    {
+      "title": "equipment-return.txt",
+      "text": "Chính sách nội bộ. Quy định về hạn trả thiết bị là 3 ngày làm việc.\n\nInternal policy. The equipment return deadline is 3 business days.\n"
+    },
+    {
+      "title": "security-incident.txt",
+      "text": "Chính sách nội bộ. Quy định về hạn báo cáo sự cố bảo mật là 30 phút.\n\nInternal policy. The security incident reporting deadline is 30 minutes.\n"
+    },
+    {
+      "title": "expense-audit.txt",
+      "text": "Chính sách nội bộ. Quy định về chu kỳ kiểm toán chi phí là mỗi quý.\n\nInternal policy. The expense audit frequency is every quarter.\n"
+    },
+    {
+      "title": "trial-licenses.txt",
+      "text": "Chính sách nội bộ. Quy định về thời hạn bản quyền dùng thử là 14 ngày.\n\nInternal policy. The trial license duration is 14 days.\n"
+    },
+    {
+      "title": "meeting-rooms.txt",
+      "text": "Chính sách nội bộ. Quy định về giới hạn đặt phòng họp là 90 phút.\n\nInternal policy. The meeting room booking limit is 90 minutes.\n"
+    },
+    {
+      "title": "account-review.txt",
+      "text": "Chính sách nội bộ. Quy định về chu kỳ rà soát tài khoản là 60 ngày.\n\nInternal policy. The account review frequency is 60 days.\n"
+    },
+    {
+      "title": "desk-reservation.txt",
+      "text": "Chính sách nội bộ. Quy định về thời gian đặt chỗ ngồi trước là 5 ngày.\n\nInternal policy. The desk reservation lead time is 5 days.\n"
+    },
+    {
+      "title": "vendor-renewal.txt",
+      "text": "Chính sách nội bộ. Quy định về thời hạn báo gia hạn nhà cung cấp là 45 ngày.\n\nInternal policy. The vendor renewal notice period is 45 days.\n"
+    },
+    {
+      "title": "course-budget.txt",
+      "text": "Chính sách nội bộ. Quy định về ngân sách học tập là 8.000.000 VND.\n\nInternal policy. The training budget is 8,000,000 VND.\n"
+    },
+    {
+      "title": "temporary-access.txt",
+      "text": "Chính sách nội bộ. Quy định về thời hạn quyền truy cập tạm thời là 72 giờ.\n\nInternal policy. The temporary access expiry is 72 hours.\n"
+    },
+    {
+      "title": "file-transfer.txt",
+      "text": "Chính sách nội bộ. Quy định về giới hạn kích thước chuyển tệp là 250 MB.\n\nInternal policy. The file transfer size limit is 250 MB.\n"
+    },
+    {
+      "title": "equipment-warranty.txt",
+      "text": "Chính sách nội bộ. Quy định về thời hạn bảo hành thiết bị là 18 tháng.\n\nInternal policy. The equipment warranty term is 18 months.\n"
+    },
+    {
+      "title": "expense-filing.txt",
+      "text": "Chính sách nội bộ. Quy định về kỳ hạn quyết toán công tác là 10 ngày làm việc.\n\nInternal policy. The travel expense settlement deadline is 10 business days.\n"
+    },
+    {
+      "title": "call-oncall.txt",
+      "text": "Chính sách nội bộ. Quy định về thời gian phản hồi trực sự cố là 12 phút.\n\nInternal policy. The on-call response time is 12 minutes.\n"
+    },
+    {
+      "title": "visitor-pass.txt",
+      "text": "Chính sách nội bộ. Quy định về thời hạn thẻ khách là 8 giờ.\n\nInternal policy. The visitor badge duration is 8 hours.\n"
+    },
+    {
+      "title": "timesheet-lock.txt",
+      "text": "Chính sách nội bộ. Quy định về giờ khóa bảng công là 17:45.\n\nInternal policy. The timesheet lock time is 17:45.\n"
+    }
+  ]
+}
