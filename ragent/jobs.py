@@ -5,10 +5,11 @@ from datetime import timedelta
 from opentelemetry import context, propagate
 from sqlalchemy import select
 
-from ragent.agent import advance_purchase, audit
+from ragent.agent import advance_workflow, audit
 from ragent.documents import InvalidDocument, extract_chunks
-from ragent.models import AgentRun, Document, DocumentVersion, EvaluationRun, Job, utcnow
+from ragent.models import AgentRun, Approval, Document, DocumentVersion, EvaluationRun, Job, ToolExecution, utcnow
 from ragent.observability import JOB_FAILURES, operation
+from ragent.workflows import REGISTRY
 
 logger = logging.getLogger("ragent")
 MAX_ATTEMPTS = 4
@@ -63,12 +64,12 @@ def delete_document(db, services, job: Job):
             version.status = "deleted"
 
 
-def purchase(db, services, job: Job):
+def workflow(db, services, job: Job):
     run = db.scalar(select(AgentRun).where(
         AgentRun.id == job.target_id, AgentRun.tenant_id == job.tenant_id,
     ).with_for_update())
     if run and run.status in {"queued", "pending_approval", "approved", "rejected_pending"}:
-        advance_purchase(db, run, services)
+        advance_workflow(db, run, services)
 
 
 def evaluate(db, services, job: Job):
@@ -79,7 +80,7 @@ def evaluate(db, services, job: Job):
         evaluate_run(db, services, item)
 
 
-HANDLERS = {"ingest": ingest, "delete": delete_document, "purchase": purchase, "evaluate": evaluate}
+HANDLERS = {"ingest": ingest, "delete": delete_document, "purchase": workflow, "workflow": workflow, "evaluate": evaluate}
 
 
 def mark_terminal(db, job: Job):
@@ -87,11 +88,23 @@ def mark_terminal(db, job: Job):
         version = db.get(DocumentVersion, job.target_id)
         if version and version.status not in {"ready", "deleted", "superseded"}:
             version.status = "failed"
-    elif job.kind == "purchase":
+    elif job.kind in {"purchase", "workflow"}:
         run = db.get(AgentRun, job.target_id)
         if run:
             run.status = "needs_reconciliation" if run.status == "approved" else "failed"
             run.result = {"code": "workflow_retries_exhausted"}
+            if run.status == "needs_reconciliation":
+                definition = REGISTRY.get((run.workflow_id, run.workflow_version))
+                if definition and not db.get(ToolExecution, (run.id, definition.tool.key)):
+                    approval = db.scalar(select(Approval).where(
+                        Approval.run_id == run.id, Approval.action_key == definition.tool.key,
+                    ))
+                    if approval:
+                        db.add(ToolExecution(
+                            run_id=run.id, action_key=definition.tool.key,
+                            tool_version=definition.tool.version, execution_key=run.id,
+                            payload_hash=approval.proposal_hash, status=run.status,
+                        ))
             audit(db, run, run.status)
     elif job.kind == "evaluate":
         item = db.get(EvaluationRun, job.target_id)
@@ -101,9 +114,14 @@ def mark_terminal(db, job: Job):
 
 
 def process_one(services) -> bool:
+    kinds = []
+    if services.settings.rag_enabled:
+        kinds.extend(("ingest", "delete", "evaluate"))
+    if services.settings.agent_enabled:
+        kinds.extend(("purchase", "workflow"))
     with services.sessions.begin() as db:
         job = db.scalar(
-            select(Job).where(Job.status == "queued", Job.available_at <= utcnow())
+            select(Job).where(Job.kind.in_(kinds), Job.status == "queued", Job.available_at <= utcnow())
             .order_by(Job.available_at, Job.id).limit(1).with_for_update(skip_locked=True)
         )
         if job is None:

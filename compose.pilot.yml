@@ -1,0 +1,232 @@
+name: ragent-pilot
+
+x-app: &app
+  image: ${RAGENT_IMAGE:-ragent/backend:pilot}
+  build:
+    context: .
+    args:
+      INSTALL_MODELS: ${INSTALL_MODELS:-1}
+  environment:
+    DEPLOYMENT: pilot
+    FEATURE_PROFILE: ${FEATURE_PROFILE:-combined}
+    DATABASE_URL: postgresql+psycopg://ragent:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/ragent
+    OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER}
+    OIDC_JWKS_URL: ${OIDC_JWKS_URL:?set OIDC_JWKS_URL}
+    OIDC_AUDIENCE: ${OIDC_AUDIENCE:-ragent-api}
+    OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+    OIDC_GROUP_BINDINGS: ${OIDC_GROUP_BINDINGS:?set OIDC_GROUP_BINDINGS}
+    LLM_MODE: api
+    LLM_BOUNDARY: internal
+    LLM_BASE_URL: http://llm-tunnel:18000/v1
+    LLM_MODEL: ${LLM_MODEL:-Qwen/Qwen3.5-9B}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    LLM_ENABLE_THINKING: "false"
+    LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-20}
+    S3_URL: ${S3_URL:-http://seaweed:8333}
+    S3_BUCKET: ${S3_BUCKET:-ragent}
+    S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+    S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+    QDRANT_URL: http://qdrant:6333
+    OPENSEARCH_URL: http://opensearch:9200
+    INDEX_NAME: ${INDEX_NAME:-ragent_bge_m3_chunks_v1}
+    EMBEDDER: bge
+    EMBEDDING_MODEL_PATH: /models/bge-m3
+    MODEL_REVISION: ${EMBEDDING_MODEL_REVISION:-5617a9f61b028005a4858fdac845db406aefb181}
+    RERANKER_MODEL: ${RERANKER_MODEL:-}
+    RERANKER_REVISION: ${RERANKER_REVISION:-}
+    ENABLE_RERANKER: ${ENABLE_RERANKER:-false}
+    MODEL_DEVICE: ${MODEL_DEVICE:-cpu}
+    OMP_NUM_THREADS: ${MODEL_CPU_THREADS:-2}
+    HF_HUB_OFFLINE: "1"
+    TRANSFORMERS_OFFLINE: "1"
+    LANGSMITH_TRACING: "false"
+    LANGCHAIN_TRACING_V2: "false"
+    SANDBOX_URL: http://sandbox:8001
+    SANDBOX_TOKEN: ${SANDBOX_TOKEN:-}
+    ENABLED_WORKFLOWS: ${ENABLED_WORKFLOWS:-["purchase","it-ticket"]}
+    OTEL_ENDPOINT: ${OTEL_ENDPOINT:-}
+  volumes:
+    - ${RAGENT_MODEL_DIR:-./artifacts/models}:/models:ro
+  init: true
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ragent
+      POSTGRES_USER: ragent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ragent", "-d", "ragent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  llm-tunnel:
+    image: ${RAGENT_TUNNEL_IMAGE:-ragent/ssh-tunnel:pilot}
+    build: infra/ssh-tunnel
+    environment:
+      SSH_HOST: ${VLLM_SSH_HOST:?set VLLM_SSH_HOST}
+      SSH_USER: ${VLLM_SSH_USER:?set VLLM_SSH_USER}
+      SSH_PORT: ${VLLM_SSH_PORT:-22}
+      VLLM_REMOTE_PORT: ${VLLM_REMOTE_PORT:-8000}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+    networks: [inference]
+    secrets: [ssh_identity, ssh_known_hosts]
+    tmpfs: ["/run/tunnel:mode=0700"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent --max-time 4 -H \"Authorization: Bearer $$LLM_API_KEY\" http://127.0.0.1:18000/v1/models >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 9
+
+  qdrant:
+    profiles: ["rag"]
+    image: qdrant/qdrant:v1.15.5
+    volumes:
+      - qdrant:/qdrant/storage
+
+  opensearch:
+    profiles: ["rag"]
+    image: opensearchproject/opensearch:3.3.2
+    environment:
+      discovery.type: single-node
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - opensearch:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent 'http://localhost:9200/_cluster/health?wait_for_status=yellow' || exit 1"]
+      interval: 6s
+      timeout: 5s
+      retries: 20
+
+  seaweed:
+    profiles: ["rag"]
+    image: chrislusf/seaweedfs:4.06
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-}
+    volumes:
+      - s3:/data
+
+  migrate:
+    <<: *app
+    command: ["sh", "-ec", "alembic upgrade head && python -m ragent.bootstrap setup-workflows"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  provision-rag:
+    <<: *app
+    profiles: ["rag"]
+    command: ["python", "-m", "ragent.bootstrap", "provision"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      opensearch:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      seaweed:
+        condition: service_started
+
+  sandbox:
+    <<: *app
+    profiles: ["agent"]
+    command: ["uvicorn", "ragent.sandbox:create_app", "--factory", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  api:
+    <<: *app
+    networks: [default, inference]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      provision-rag:
+        condition: service_completed_successfully
+        required: false
+      llm-tunnel:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  worker:
+    <<: *app
+    networks: [default, inference]
+    command: ["python", "-m", "ragent.worker"]
+    depends_on:
+      api:
+        condition: service_healthy
+      sandbox:
+        condition: service_started
+        required: false
+
+  web:
+    image: ${RAGENT_WEB_IMAGE:-ragent/web:pilot}
+    build: apps/web
+    environment:
+      OIDC_BROWSER_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER}
+      OIDC_BROWSER_CLIENT_ID: ${OIDC_BROWSER_CLIENT_ID:-ragent-web}
+    ports:
+      - "127.0.0.1:${PILOT_WEB_PORT:-3100}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    profiles: ["observe"]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${PILOT_JAEGER_PORT:-16786}:16686"
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["observe"]
+    volumes:
+      - ./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    ports:
+      - "127.0.0.1:${PILOT_PROMETHEUS_PORT:-9190}:9090"
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    profiles: ["observe"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${PILOT_GRAFANA_PORT:-3101}:3000"
+
+networks:
+  inference:
+
+volumes:
+  postgres:
+  qdrant:
+  opensearch:
+  s3:
+  prometheus:
+  grafana:
+
+secrets:
+  ssh_identity:
+    file: ${VLLM_SSH_KEY_FILE:?set VLLM_SSH_KEY_FILE}
+  ssh_known_hosts:
+    file: ${VLLM_SSH_KNOWN_HOSTS_FILE:?set VLLM_SSH_KNOWN_HOSTS_FILE}

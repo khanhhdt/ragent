@@ -137,10 +137,15 @@ def main():
     parser.add_argument("--split", choices=["tune", "test", "all"], default="test")
     parser.add_argument("--retrieval-only", action="store_true")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--operator-id", help="Member ID of the authorized pilot operator")
     args = parser.parse_args()
     services = configure(Settings())
+    if not services.settings.rag_enabled:
+        parser.error("Evaluation requires a RAG-enabled deployment")
+    if services.settings.deployment == "pilot" and not args.operator_id:
+        parser.error("--operator-id is required in pilot")
     with services.sessions() as db:
-        member = db.get(Member, demo_id("membership", "operator"))
+        member = db.get(Member, args.operator_id or demo_id("membership", "operator"))
         if member is None or not member.active or member.role != "operator":
             parser.error("Seed an active operator account before running evaluation")
         report = evaluate(db, services, member, args.dataset, args.split, not args.retrieval_only)

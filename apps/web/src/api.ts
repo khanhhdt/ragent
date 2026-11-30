@@ -4,12 +4,20 @@ export let auth: Keycloak;
 
 export async function initializeAuth() {
   let url = import.meta.env.VITE_OIDC_URL || "http://localhost:8080";
+  let issuer = import.meta.env.VITE_OIDC_ISSUER || "";
+  let clientId = import.meta.env.VITE_OIDC_CLIENT_ID || "ragent-web";
   if (!import.meta.env.DEV) {
     const response = await fetch("/app-config/oidc", { cache: "no-store" });
     if (!response.ok) throw new Error("Không đọc được cấu hình đăng nhập.");
     url = (await response.text()).trim();
+    const provider = await fetch("/app-config/oidc-provider", { cache: "no-store" });
+    if (provider.ok) {
+      const [configuredIssuer, configuredClient] = (await provider.text()).split("\n");
+      issuer = configuredIssuer.trim();
+      clientId = configuredClient?.trim() || clientId;
+    }
   }
-  auth = new Keycloak({ url, realm: "ragent", clientId: "ragent-web" });
+  auth = new Keycloak(issuer ? { oidcProvider: issuer, clientId } : { url, realm: "ragent", clientId });
   return auth.init({ onLoad: "check-sso", checkLoginIframe: false, pkceMethod: "S256" });
 }
 

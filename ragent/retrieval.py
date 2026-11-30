@@ -2,6 +2,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from math import isfinite
 
+from langchain_core.runnables import RunnableLambda
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -42,6 +43,20 @@ class RAG:
         self.settings = settings
         self.reranker = reranker
         self.threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="retrieval")
+        self.chat_pipeline = (
+            RunnableLambda(self.retrieve_for_chat, name="authorized_retrieval")
+            | RunnableLambda(self.answer_from_context, name="grounded_answer")
+        )
+
+    def retrieve_for_chat(self, request):
+        db, member, question = request
+        return db, member, question, self.retrieve(db, member, question)
+
+    def answer_from_context(self, context):
+        return self.answer(*context)
+
+    def chat(self, db: Session, member: Member, question: str):
+        return self.chat_pipeline.invoke((db, member, question), config={"callbacks": []})
 
     def retrieve(self, db: Session, member: Member, query: str, limit=20, mode=None) -> list[Chunk]:
         mode = mode or ("hybrid_rerank" if self.settings.enable_reranker else "hybrid")
@@ -115,7 +130,7 @@ class RAG:
                 break
         if not context:
             return unsupported, []
-        if self.settings.llm_mode == "api":
+        if self.settings.uses_external_llm:
             tenant = db.get(Tenant, member.tenant_id, populate_existing=True)
             if not tenant.allow_external_llm:
                 raise ProviderForbidden("Tenant policy forbids external model calls")

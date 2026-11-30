@@ -2,6 +2,8 @@
 
 Ragent là demo nội bộ cho tìm kiếm tài liệu có phân quyền, hỏi đáp có trích dẫn và quy trình mua hàng có quản lý phê duyệt. Kiến trúc và mục tiêu ban đầu nằm trong [PROJECT_PLAN.md](PROJECT_PLAN.md).
 
+Hướng dẫn cài ba cấu hình on-prem và kiểm thử theo chặng nằm trong [tài liệu pilot](docs/pilot.md).
+
 ## Chạy demo
 
 Cần Docker Engine với Compose, khoảng 6 GB RAM trống và các cổng local 3000, 8080. OpenSearch trên Linux có thể yêu cầu host đặt `vm.max_map_count` ít nhất 262144.

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
@@ -11,6 +11,14 @@ def new_id() -> str:
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def approval_deadline() -> datetime:
+    return utcnow() + timedelta(days=1)
+
+
+def utc_time(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 class Base(DeclarativeBase):
@@ -104,6 +112,10 @@ class AgentRun(Base):
     requester_id: Mapped[str] = mapped_column(ForeignKey("members.id"))
     department: Mapped[str] = mapped_column(String(100))
     request: Mapped[str] = mapped_column(Text)
+    workflow_id: Mapped[str] = mapped_column(String(64), default="purchase")
+    workflow_version: Mapped[int] = mapped_column(default=1)
+    workflow_input: Mapped[dict | None] = mapped_column(JSON)
+    knowledge_versions: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(24), default="queued")
     proposal: Mapped[dict | None] = mapped_column(JSON)
     result: Mapped[dict | None] = mapped_column(JSON)
@@ -111,12 +123,27 @@ class AgentRun(Base):
 
 class Approval(Base):
     __tablename__ = "approvals"
+    __table_args__ = (UniqueConstraint("run_id", "action_key", name="uq_approvals_run_action"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"), unique=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"))
+    action_key: Mapped[str] = mapped_column(String(64), default="order")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=approval_deadline)
     proposal_hash: Mapped[str] = mapped_column(String(64))
     decision: Mapped[str | None] = mapped_column(String(12))
     decided_by: Mapped[str | None] = mapped_column(ForeignKey("members.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ToolExecution(Base):
+    __tablename__ = "tool_executions"
+    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"), primary_key=True)
+    action_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tool_version: Mapped[int]
+    execution_key: Mapped[str] = mapped_column(String(36))
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24))
+    receipt: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class AuditEvent(Base):
@@ -135,6 +162,22 @@ class SandboxOrder(Base):
     execution_key: Mapped[str] = mapped_column(String(36), primary_key=True)
     payload_hash: Mapped[str] = mapped_column(String(64))
     order_id: Mapped[str] = mapped_column(String(36), default=new_id, unique=True)
+    kind: Mapped[str] = mapped_column(String(24), default="order")
+
+
+class DocumentSource(Base):
+    __tablename__ = "document_sources"
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revision: Mapped[int]
+
+
+class SourceDocument(Base):
+    __tablename__ = "source_documents"
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    external_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id"), unique=True)
 
 
 class EvaluationRun(Base):

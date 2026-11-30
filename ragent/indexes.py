@@ -21,23 +21,38 @@ class Chunk:
 
 class E5Embedder:
     dimension = 384
+    model_id = "intfloat/multilingual-e5-small"
+    query_prefix = "query: "
+    passage_prefix = "passage: "
 
-    def __init__(self, revision: str):
+    def __init__(self, revision: str, path: str | None = None, device: str = "cpu"):
         self.revision = revision
+        self.path = path
+        self.device = device
 
     @cached_property
     def model(self):
         from sentence_transformers import SentenceTransformer
 
-        return SentenceTransformer("intfloat/multilingual-e5-small", revision=self.revision, device="cpu")
+        return SentenceTransformer(
+            self.path or self.model_id, revision=None if self.path else self.revision,
+            device=self.device, local_files_only=bool(self.path),
+        )
 
     def passages(self, texts: list[str]) -> list[list[float]]:
         return self.model.encode(
-            [f"passage: {text}" for text in texts], batch_size=16, normalize_embeddings=True,
+            [self.passage_prefix + text for text in texts], batch_size=16, normalize_embeddings=True,
         ).tolist()
 
     def query(self, text: str) -> list[float]:
-        return self.model.encode(f"query: {text}", normalize_embeddings=True).tolist()
+        return self.model.encode(self.query_prefix + text, normalize_embeddings=True).tolist()
+
+
+class BGEEmbedder(E5Embedder):
+    dimension = 1024
+    model_id = "BAAI/bge-m3"
+    query_prefix = ""
+    passage_prefix = ""
 
 
 class FakeEmbedder:
@@ -56,15 +71,19 @@ class FakeEmbedder:
 
 
 class Reranker:
-    def __init__(self, name: str, revision: str | None):
+    def __init__(self, name: str, revision: str | None, device: str = "cpu", local_only=False):
         self.name = name
         self.revision = revision
+        self.device = device
+        self.local_only = local_only
 
     @cached_property
     def model(self):
         from sentence_transformers import CrossEncoder
 
-        return CrossEncoder(self.name, revision=self.revision, device="cpu")
+        return CrossEncoder(
+            self.name, revision=self.revision, device=self.device, local_files_only=self.local_only,
+        )
 
     def rank(self, query: str, chunks: list[Chunk]) -> list[Chunk]:
         scores = self.model.predict([(query, chunk.text) for chunk in chunks], batch_size=8)

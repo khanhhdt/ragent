@@ -1,7 +1,7 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from typing_extensions import Annotated
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
@@ -55,7 +55,28 @@ class ACLRequest(BaseModel):
 
 
 class AgentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,63}$")
+    input: dict | None = None
+    request: Text | None = None
+
+    @model_validator(mode="after")
+    def validate_shape(self):
+        if self.request is not None and self.workflow_id is None and self.input is None:
+            return self
+        if self.workflow_id is not None and self.input is not None and self.request is None:
+            return self
+        raise ValueError("Send workflow_id with input, or a legacy request")
+
+
+class WorkflowInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     request: Text
+
+
+class TicketProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    summary: Text
 
 
 class PurchaseSpec(BaseModel):

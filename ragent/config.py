@@ -1,4 +1,5 @@
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -7,10 +8,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
+    deployment: Literal["demo", "pilot"] = "demo"
+    feature_profile: Literal["rag", "agent", "combined"] = "combined"
     database_url: str = "postgresql+psycopg://ragent:ragent@localhost:5432/ragent"
     oidc_issuer: str = "http://localhost:8080/realms/ragent"
     oidc_jwks_url: str | None = None
     oidc_audience: str = "ragent-api"
+    oidc_groups_claim: str = "groups"
+    oidc_group_bindings: dict[str, str] = Field(default_factory=dict)
     s3_url: str = "http://localhost:8333"
     s3_access_key: str = "ragent"
     s3_secret_key: SecretStr = SecretStr("local-object-storage-key")
@@ -18,8 +23,10 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     opensearch_url: str = "http://localhost:9200"
     index_name: str = "ragent_chunks_v1"
-    embedder: Literal["e5", "fake"] = "e5"
+    embedder: Literal["e5", "bge", "fake"] = "e5"
     model_revision: str = "fd1525a9fd15316a2d503bf26ab031a61d056e98"
+    embedding_model_path: str | None = None
+    model_device: str = "cpu"
     enable_reranker: bool = False
     reranker_model: str = ""
     reranker_revision: str | None = None
@@ -31,6 +38,8 @@ class Settings(BaseSettings):
     chat_limit_per_minute: int = Field(30, gt=0)
 
     llm_mode: Literal["fake", "api"] = "fake"
+    llm_boundary: Literal["internal", "external"] = "external"
+    llm_enable_thinking: bool | None = None
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = ""
     llm_api_key: SecretStr = SecretStr("")
@@ -39,8 +48,22 @@ class Settings(BaseSettings):
     llm_output_usd_per_million: float = Field(0, ge=0)
     sandbox_url: str = "http://localhost:8001"
     sandbox_token: SecretStr = SecretStr("local-sandbox-token")
+    enabled_workflows: list[str] = Field(default_factory=lambda: ["purchase", "it-ticket"])
+    approval_ttl_seconds: int = Field(86_400, gt=0)
     eval_dataset_dir: str = "/app/evaluation"
     otel_endpoint: str = ""
+
+    @property
+    def rag_enabled(self) -> bool:
+        return self.feature_profile != "agent"
+
+    @property
+    def agent_enabled(self) -> bool:
+        return self.feature_profile != "rag"
+
+    @property
+    def uses_external_llm(self) -> bool:
+        return self.llm_mode == "api" and self.llm_boundary == "external"
 
     @model_validator(mode="after")
     def validate_api_provider(self):
@@ -48,4 +71,19 @@ class Settings(BaseSettings):
             raise ValueError("LLM_MODEL is required when LLM_MODE=api")
         if self.enable_reranker and not self.reranker_model:
             raise ValueError("RERANKER_MODEL is required when ENABLE_RERANKER=true")
+        if self.deployment == "pilot":
+            if self.llm_mode != "api" or self.llm_boundary != "internal":
+                raise ValueError("Pilot requires a trusted internal model endpoint")
+            if urlsplit(self.llm_base_url).hostname != "llm-tunnel":
+                raise ValueError("Pilot model traffic must use the dedicated llm-tunnel service")
+            if not self.oidc_issuer.startswith("https://") or not self.oidc_group_bindings:
+                raise ValueError("Pilot requires an HTTPS OIDC issuer and group bindings")
+            if self.oidc_jwks_url and not self.oidc_jwks_url.startswith("https://"):
+                raise ValueError("Pilot requires HTTPS for a custom JWKS URL")
+            if self.rag_enabled and (self.embedder != "bge" or not self.embedding_model_path):
+                raise ValueError("Pilot RAG requires a local BGE-M3 artifact")
+            if self.rag_enabled and self.s3_secret_key.get_secret_value() in {"", "local-object-storage-key"}:
+                raise ValueError("Pilot RAG requires a non-demo S3 credential")
+            if self.agent_enabled and self.sandbox_token.get_secret_value() in {"", "local-sandbox-token"}:
+                raise ValueError("Pilot Agent requires a non-demo sandbox credential")
         return self

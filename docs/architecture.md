@@ -2,19 +2,21 @@
 
 ```mermaid
 flowchart LR
-    Browser -->|OIDC PKCE| Keycloak
+    Browser -->|OIDC PKCE| IdP[Keycloak or enterprise IdP]
     Browser --> Nginx --> API[FastAPI]
     API --> PG[(PostgreSQL)]
     API --> S3[(SeaweedFS S3)]
     API --> Q[(Qdrant)]
     API --> OS[(OpenSearch)]
     API --> Model[LLM gateway]
+    Model -->|Pilot SSH forward| vLLM[Internal vLLM]
+    Source[Versioned source manifest] -->|Sync and ACL snapshot| PG
     PG -->|Job queue| Worker
     Worker -->|parse OCR and embed| S3
     Worker --> Q
     Worker --> OS
     Worker -->|LangGraph checkpoint| PG
-    Worker --> Sandbox[Purchase sandbox API]
+    Worker --> Sandbox[Purchase and ticket connectors]
     Worker --> Model
     Sandbox --> PG
     API -. traces and metrics .-> Ops[Jaeger and Prometheus]
@@ -23,7 +25,9 @@ flowchart LR
 
 PostgreSQL lưu danh tính ứng dụng và nguồn sự thật cho quyền truy cập. `members` ánh xạ issuer và subject OIDC đến đúng một tenant, vai trò và phòng. `documents` giữ con trỏ đến bản đang hoạt động và bản mới nhất. `document_versions` lưu checksum, khóa object và trạng thái. `document_grants` lưu quyền đọc trực tiếp hoặc theo phòng. Các bản ready cũ vẫn mở được qua trích dẫn khi người dùng giữ quyền trên tài liệu.
 
-`conversations` và `messages` thuộc tenant và người tạo. Mỗi câu trả lời lưu mọi phiên bản đã gửi vào ngữ cảnh để việc thu hồi quyền áp dụng cả vào lịch sử. Mỗi lần hỏi dùng ngữ cảnh truy xuất mới. `agent_runs`, `approvals` và `audit_events` giữ workflow và vết kiểm toán. Bảng checkpoint của LangGraph tách khỏi trạng thái hiển thị. Sandbox giữ cặp duy nhất tenant và khóa thực thi trong `sandbox_orders`. `evaluation_runs` lưu cấu hình và kết quả có phiên bản.
+`conversations` và `messages` thuộc tenant và người tạo. Mỗi câu trả lời lưu mọi phiên bản đã gửi vào ngữ cảnh để việc thu hồi quyền áp dụng cả vào lịch sử. Mỗi lần hỏi dùng ngữ cảnh truy xuất mới. `document_sources` và `source_documents` theo dõi revision và ID ổn định trong manifest. LangChain ghép truy xuất có ACL với bước tạo câu trả lời có trích dẫn.
+
+`agent_runs` ghim ID và phiên bản workflow. `approvals` gắn với hành động, hash của đề xuất và hạn duyệt. LangGraph giữ checkpoint trong PostgreSQL. `tool_executions` lưu khóa idempotency và trạng thái đối soát. Connector mẫu ghi receipt theo tenant và khóa thực thi trong `sandbox_orders`, với cột `kind` phân biệt đơn hàng và ticket. `audit_events` giữ dấu vết xử lý. `evaluation_runs` lưu cấu hình và kết quả có phiên bản.
 
 FastAPI tạo OpenAPI từ schema. Có thể xem ở `/docs` bên trong dịch vụ API hoặc xuất bằng lệnh sau.
 
@@ -33,7 +37,9 @@ uv run python -c 'import json; from ragent.api import create_app; print(json.dum
 
 - `POST /v1/documents` và `POST /v1/documents/{id}/versions` nhận multipart `file`. `GET /v1/documents/{id}/status` có phiên bản active và latest. `PATCH /v1/documents/{id}/acl` thay toàn bộ danh sách `members` và `departments`. `DELETE /v1/documents/{id}` vô hiệu hóa ngay và xếp hàng dọn dữ liệu.
 - `POST /v1/search` nhận `query` và `limit`. `POST /v1/chat` nhận `question` và `conversation_id` tùy chọn. Phản hồi có `answered` hoặc `insufficient_evidence` cùng nguồn. Tải nội dung nguồn vẫn cần Bearer token còn hiệu lực.
-- `POST /v1/agent/runs` nhận mô tả yêu cầu. Manager cùng tenant và phòng dùng `POST /v1/approvals/{id}/decision` với `decision` và hash của đề xuất. Đọc kết quả qua `GET /v1/agent/runs/{id}`.
+- `GET /v1/agent/workflows` trả các workflow đã bật và schema đầu vào. `POST /v1/agent/runs` nhận `workflow_id` và `input`. Người có vai trò duyệt theo workflow trong cùng phạm vi dùng `POST /v1/approvals/{id}/decision` với `decision` và hash của đề xuất. Đọc trạng thái và kết quả qua `GET /v1/agent/runs/{id}`.
 - Operator dùng `POST /v1/evaluations` với tên dataset đã cài đặt, rồi đọc kết quả ở `GET /v1/evaluations/{id}`.
 
 Giả định v1 gồm một API replica, nhiều worker có thể lấy job bằng khóa hàng PostgreSQL, một nhà cung cấp LLM mỗi môi trường và bucket nội bộ. Redis, Kubernetes, bộ lập kế hoạch agent mở và routing nhiều provider là các hướng mở rộng khi có nhu cầu đo được.
+
+Xem cấu hình dịch vụ và các bước kiểm thử của ba profile trong [hướng dẫn pilot](pilot.md).

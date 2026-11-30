@@ -38,6 +38,11 @@ def authenticate(db: Session, token: str, settings: Settings) -> Member:
     )
     if member is None:
         raise HTTPException(403, "Active membership required")
+    if settings.deployment == "pilot":
+        group = settings.oidc_group_bindings.get(f"{member.role}:{member.department}")
+        groups = claims.get(settings.oidc_groups_claim)
+        if not group or not isinstance(groups, list) or group not in groups:
+            raise HTTPException(403, "Corporate group membership required")
     return member
 
 

@@ -1,20 +1,21 @@
+from datetime import timedelta
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from sqlalchemy import select
 
-from ragent.contracts import Proposal
-from ragent.gateway import InvalidPurchase
-from ragent.models import AgentRun, Approval, AuditEvent, Member, Tenant
+from ragent.models import AgentRun, Approval, AuditEvent, Member, ToolExecution, utc_time, utcnow
 from ragent.observability import operation
-from ragent.sandbox import UnknownSKU, payload_hash
+from ragent.sandbox import payload_hash
+from ragent.workflows import REGISTRY, may_review
 
 
-class PurchaseState(TypedDict, total=False):
+class WorkflowState(TypedDict, total=False):
     request: str
     proposal: dict
     approved: bool
+    knowledge_versions: list
     result: dict
     error: str
 
@@ -23,57 +24,67 @@ def audit(db, run: AgentRun, action: str, actor_id: str | None = None):
     db.add(AuditEvent(tenant_id=run.tenant_id, run_id=run.id, action=action, actor_id=actor_id))
 
 
-def advance_purchase(db, run: AgentRun, services):
+def advance_workflow(db, run: AgentRun, services):
+    definition = REGISTRY.get((run.workflow_id, run.workflow_version))
+    if not definition or run.workflow_id not in services.settings.enabled_workflows:
+        run.status = "denied"
+        run.result = {"code": "workflow_unavailable"}
+        audit(db, run, "workflow_unavailable")
+        return
+    tool = definition.tool
     requester = db.get(Member, run.requester_id, populate_existing=True)
-    if not requester or not requester.active or requester.department != run.department:
+    if (
+        not requester or not requester.active
+        or requester.tenant_id != run.tenant_id or requester.department != run.department
+    ):
         run.status = "denied"
         audit(db, run, "requester_access_revoked")
         return
-    approval = db.scalar(select(Approval).where(Approval.run_id == run.id))
+    approval = db.scalar(select(Approval).where(
+        Approval.run_id == run.id, Approval.action_key == tool.key,
+    ))
 
-    def prepare(state: PurchaseState):
-        tenant = db.get(Tenant, run.tenant_id, populate_existing=True)
-        if services.settings.llm_mode == "api" and not tenant.allow_external_llm:
-            return {"error": "tenant_provider_policy"}
-        try:
-            spec = services.gateway.purchase(state["request"])
-            with operation("tool_inventory"):
-                inventory = services.sandbox.inventory(spec.sku)
-        except (InvalidPurchase, UnknownSKU):
-            return {"error": "invalid_purchase"}
-        if spec.quantity > inventory.on_hand:
-            return {"error": "insufficient_inventory"}
-        return {"proposal": Proposal(**spec.model_dump(), inventory=inventory).model_dump()}
+    def prepare(state: WorkflowState):
+        payload = definition.input_schema.model_validate(run.workflow_input or {"request": state["request"]})
+        return definition.prepare(db, services, run, requester, payload)
 
-    def approval_gate(state: PurchaseState):
+    def approval_gate(state: WorkflowState):
         return {"approved": interrupt({"proposal_hash": payload_hash(state["proposal"])}) == "approve"}
 
-    def create_order(state: PurchaseState):
+    def execute(state: WorkflowState):
+        db.refresh(requester)
         reviewer = db.get(Member, approval.decided_by, populate_existing=True) if approval else None
         if (
             not approval or approval.decision != "approve"
+            or utc_time(approval.expires_at) <= utcnow()
             or payload_hash(state["proposal"]) != approval.proposal_hash
-            or not reviewer or not reviewer.active or reviewer.role != "manager"
-            or reviewer.tenant_id != run.tenant_id or reviewer.department != run.department
-            or reviewer.id == run.requester_id
+            or not requester.active or requester.tenant_id != run.tenant_id
+            or requester.department != run.department
+            or not reviewer or not may_review(reviewer, run)
         ):
             return {"error": "approval_invalid"}
-        with operation("tool_create_order"):
-            receipt = services.sandbox.order(
-                run.tenant_id, run.id, Proposal.model_validate(state["proposal"]),
+        existing = db.get(ToolExecution, (run.id, tool.key))
+        if existing and existing.status == "succeeded":
+            if existing.payload_hash != approval.proposal_hash or existing.tool_version != tool.version:
+                raise RuntimeError("Stored receipt does not match approved action")
+            return {"result": existing.receipt}
+        with operation(f"tool_{tool.key}"):
+            receipt = tool.execute(
+                services, run.tenant_id, run.id, tool.schema.model_validate(state["proposal"]),
             )
-        if receipt.get("payload_hash") != approval.proposal_hash or not receipt.get("order_id"):
-            raise RuntimeError("Invalid sandbox receipt")
-        return {"result": {"order_id": receipt["order_id"]}}
+        if receipt.get("payload_hash") != approval.proposal_hash or not receipt.get(tool.receipt_field):
+            raise RuntimeError("Invalid connector receipt")
+        return {"result": {tool.receipt_field: receipt[tool.receipt_field]}}
 
-    workflow = StateGraph(PurchaseState)
+    workflow = StateGraph(WorkflowState)
     workflow.add_node("prepare", prepare)
     workflow.add_node("approval", approval_gate)
-    workflow.add_node("order", create_order)
+    # The purchase node retains its name so deployed v1 checkpoints are resumable.
+    workflow.add_node(tool.key, execute)
     workflow.add_edge(START, "prepare")
     workflow.add_conditional_edges("prepare", lambda state: END if state.get("error") else "approval")
-    workflow.add_conditional_edges("approval", lambda state: "order" if state["approved"] else END)
-    workflow.add_edge("order", END)
+    workflow.add_conditional_edges("approval", lambda state: tool.key if state["approved"] else END)
+    workflow.add_edge(tool.key, END)
     graph = workflow.compile(checkpointer=services.checkpointer)
     config = {"configurable": {"thread_id": f"{run.tenant_id}:{run.id}"}, "recursion_limit": 8}
     snapshot = graph.get_state(config)
@@ -87,6 +98,7 @@ def advance_purchase(db, run: AgentRun, services):
     else:
         state = snapshot.values
 
+    run.knowledge_versions = state.get("knowledge_versions", [])
     if error := state.get("error"):
         run.status = "denied" if error in {"approval_invalid", "tenant_provider_policy"} else "failed"
         run.result = {"code": error}
@@ -94,7 +106,12 @@ def advance_purchase(db, run: AgentRun, services):
     elif state.get("result"):
         run.status = "succeeded"
         run.result = state["result"]
-        audit(db, run, "order_created")
+        if not db.get(ToolExecution, (run.id, tool.key)):
+            db.add(ToolExecution(
+                run_id=run.id, action_key=tool.key, tool_version=tool.version, execution_key=run.id,
+                payload_hash=approval.proposal_hash, status="succeeded", receipt=state["result"],
+            ))
+        audit(db, run, f"{tool.key}_created")
     elif state.get("approved") is False:
         run.status = "rejected"
         audit(db, run, "workflow_rejected")
@@ -102,7 +119,10 @@ def advance_purchase(db, run: AgentRun, services):
         run.proposal = proposal
         run.status = "pending_approval"
         if approval is None:
-            db.add(Approval(run_id=run.id, proposal_hash=payload_hash(proposal)))
+            db.add(Approval(
+                run_id=run.id, action_key=tool.key, proposal_hash=payload_hash(proposal),
+                expires_at=utcnow() + timedelta(seconds=services.settings.approval_ttl_seconds),
+            ))
             audit(db, run, "approval_requested")
     else:
         raise RuntimeError("Workflow finished without a result or an approval checkpoint")

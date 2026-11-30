@@ -113,3 +113,22 @@ def test_compose_ocr_preserves_pdf_page_in_citation():
             assert hit["page"] == 1 and "48 hours" in hit["text"]
         finally:
             client.delete(path).raise_for_status()
+
+
+def test_compose_versioned_ticket_reaches_sandbox_receipt():
+    with http("alice") as employee, http("linh") as manager:
+        listing = employee.get("/v1/agent/workflows").raise_for_status().json()
+        assert {"purchase", "it-ticket"}.issubset({item["id"] for item in listing})
+        run = employee.post("/v1/agent/runs", json={
+            "workflow_id": "it-ticket", "input": {"request": "VPN client requires assistance"},
+        }).raise_for_status().json()
+        path = f"/v1/agent/runs/{run['id']}"
+        pending = wait_status(employee, path, "pending_approval")
+        assert pending["workflow_version"] == 1 and pending["proposal"] == {
+            "summary": "VPN client requires assistance",
+        }
+        approval = pending["approval"]
+        manager.post(f"/v1/approvals/{approval['id']}/decision", json={
+            "decision": "approve", "proposal_hash": approval["proposal_hash"],
+        }).raise_for_status()
+        assert wait_status(employee, path, "succeeded")["result"]["ticket_id"]

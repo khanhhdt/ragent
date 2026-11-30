@@ -1,13 +1,18 @@
 import argparse
 import os
 import time
-from uuid import NAMESPACE_URL, uuid5
+from pathlib import Path
+from typing import Literal
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
 from botocore.exceptions import BotoCoreError
 from langgraph.checkpoint.postgres import PostgresSaver
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
 
 from ragent.config import Settings
+from ragent.contracts import Department
 from ragent.models import Member, Tenant
 from ragent.services import configure
 
@@ -27,6 +32,8 @@ def demo_id(kind: str, name: str) -> str:
 
 
 def seed(settings: Settings, services, external_llm: bool):
+    if settings.deployment != "demo":
+        raise ValueError("Demo identities are available only in the demo configuration")
     with services.sessions.begin() as db:
         for tenant_name in ("alpha", "beta"):
             tenant_id = demo_id("tenant", tenant_name)
@@ -45,13 +52,74 @@ def seed(settings: Settings, services, external_llm: bool):
                 ))
 
 
+class IdentityEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    subject: str = Field(min_length=1, max_length=255)
+    department: Department
+    role: Literal["employee", "manager", "admin", "operator"]
+    active: bool = True
+
+
+class IdentityManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenant_id: UUID
+    tenant_name: str = Field(min_length=1, max_length=100)
+    members: list[IdentityEntry]
+
+    @model_validator(mode="after")
+    def unique_subjects(self):
+        if len({member.subject for member in self.members}) != len(self.members):
+            raise ValueError("Manifest contains duplicate OIDC subjects")
+        return self
+
+
+def sync_identities(services, manifest: IdentityManifest):
+    settings = services.settings
+    tenant_id = str(manifest.tenant_id)
+    if settings.deployment != "pilot":
+        raise ValueError("Corporate identities require the pilot configuration")
+    for row in manifest.members:
+        if row.active and f"{row.role}:{row.department}" not in settings.oidc_group_bindings:
+            raise ValueError("An active membership has no configured OIDC group binding")
+    with services.sessions.begin() as db:
+        tenants = list(db.scalars(select(Tenant).with_for_update()))
+        if any(tenant.id != tenant_id for tenant in tenants):
+            raise ValueError("Pilot database already belongs to another tenant")
+        if tenants:
+            tenants[0].name = manifest.tenant_name
+            tenants[0].allow_external_llm = False
+        else:
+            db.add(Tenant(id=tenant_id, name=manifest.tenant_name))
+            db.flush()
+        existing = {item.subject: item for item in db.scalars(select(Member).where(
+            Member.tenant_id == tenant_id, Member.issuer == settings.oidc_issuer,
+        ).with_for_update())}
+        for row in manifest.members:
+            current = existing.pop(row.subject, None)
+            if current:
+                current.active, current.department, current.role = row.active, row.department, row.role
+            else:
+                db.add(Member(tenant_id=tenant_id, issuer=settings.oidc_issuer, **row.model_dump()))
+        for current in existing.values():
+            current.active = False
+        # The deployment supports one authoritative issuer.
+        for current in db.scalars(select(Member).where(
+            Member.tenant_id == tenant_id, Member.issuer != settings.oidc_issuer,
+        ).with_for_update()):
+            current.active = False
+    return len(manifest.members)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["provision", "seed-demo", "setup-workflows"])
+    parser.add_argument("action", choices=["provision", "seed-demo", "setup-workflows", "sync-identities"])
+    parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
     settings = Settings()
     services = configure(settings)
     if args.action == "provision":
+        if not settings.rag_enabled:
+            return
         for attempt in range(6):
             try:
                 services.storage.provision()
@@ -62,9 +130,16 @@ def main():
                     raise
                 time.sleep(2)
     elif args.action == "setup-workflows":
+        if not settings.agent_enabled:
+            return
         url = settings.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
         with PostgresSaver.from_conn_string(url) as saver:
             saver.setup()
+    elif args.action == "sync-identities":
+        if not args.manifest:
+            parser.error("--manifest is required")
+        count = sync_identities(services, IdentityManifest.model_validate_json(args.manifest.read_bytes()))
+        print(f"Processed {count} membership entries")
     else:
         seed(settings, services, os.environ.get("DEMO_ALLOW_EXTERNAL_LLM", "false").lower() == "true")
 

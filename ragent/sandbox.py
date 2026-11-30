@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from ragent.config import Settings
-from ragent.contracts import Inventory, Proposal
+from ragent.contracts import Inventory, Proposal, TicketProposal
 from ragent.db import sessions
 from ragent.models import SandboxOrder, new_id
 
@@ -41,21 +41,27 @@ class SandboxClient:
         return Inventory.model_validate(response.raise_for_status().json())
 
     def order(self, tenant_id: str, key: str, proposal: Proposal) -> dict:
-        url = f"/orders/{tenant_id}/{key}"
+        return self.execute(f"/orders/{tenant_id}/{key}", proposal.model_dump())
+
+    def ticket(self, tenant_id: str, key: str, proposal: TicketProposal) -> dict:
+        return self.execute(f"/tickets/{tenant_id}/{key}", proposal.model_dump())
+
+    def execute(self, url: str, payload: dict) -> dict:
+        checksum = payload_hash(payload)
         # Also reconcile on a fresh worker after a prior process died mid-call.
         current = self.http.get(url)
         if current.status_code != 404:
             receipt = current.raise_for_status().json()
-            if receipt["payload_hash"] != payload_hash(proposal.model_dump()):
-                raise RuntimeError("Order key is already bound to a different proposal")
+            if receipt["payload_hash"] != checksum:
+                raise RuntimeError("Execution key is already bound to a different proposal")
             return receipt
         try:
-            return self.http.put(url, json=proposal.model_dump()).raise_for_status().json()
+            return self.http.put(url, json=payload).raise_for_status().json()
         except httpx.TransportError:
             result = self.http.get(url)
             if result.status_code == 200:
                 receipt = result.json()
-                if receipt["payload_hash"] == payload_hash(proposal.model_dump()):
+                if receipt["payload_hash"] == checksum:
                     return receipt
             raise
 
@@ -77,32 +83,46 @@ def create_app(settings: Settings | None = None, session_factory=None):
             raise HTTPException(404, "Unknown SKU")
         return INVENTORY[sku]
 
-    @app.get("/orders/{tenant_id}/{execution_key}")
-    def get_order(tenant_id: UUID, execution_key: UUID):
+    def get_receipt(tenant_id: UUID, execution_key: UUID, kind: str):
         with session_factory() as db:
             order = db.get(SandboxOrder, (str(tenant_id), str(execution_key)))
-            if not order:
-                raise HTTPException(404, "Order not found")
-            return {"order_id": order.order_id, "payload_hash": order.payload_hash}
+            if not order or order.kind != kind:
+                raise HTTPException(404, "Receipt not found")
+            return {f"{kind}_id": order.order_id, "payload_hash": order.payload_hash}
+
+    def create_receipt(tenant_id: UUID, execution_key: UUID, kind: str, payload: dict):
+        key = (str(tenant_id), str(execution_key))
+        checksum = payload_hash(payload)
+        with session_factory.begin() as db:
+            insert = pg_insert if db.bind.dialect.name == "postgresql" else sqlite_insert
+            db.execute(insert(SandboxOrder).values(
+                tenant_id=key[0], execution_key=key[1], payload_hash=checksum, order_id=new_id(), kind=kind,
+            ).on_conflict_do_nothing(index_elements=["tenant_id", "execution_key"]))
+            order = db.get(SandboxOrder, key)
+            if order.payload_hash != checksum or order.kind != kind:
+                raise HTTPException(409, "Idempotency key is already bound to a different proposal")
+            return {f"{kind}_id": order.order_id, "payload_hash": order.payload_hash}
+
+    @app.get("/orders/{tenant_id}/{execution_key}")
+    def get_order(tenant_id: UUID, execution_key: UUID):
+        return get_receipt(tenant_id, execution_key, "order")
 
     @app.put("/orders/{tenant_id}/{execution_key}")
     def create_order(tenant_id: UUID, execution_key: UUID, proposal: Proposal):
-        key = (str(tenant_id), str(execution_key))
-        checksum = payload_hash(proposal.model_dump())
-        with session_factory.begin() as db:
-            if (
-                proposal.sku not in INVENTORY
-                or proposal.inventory != INVENTORY[proposal.sku]
-                or proposal.quantity > proposal.inventory.on_hand
-            ):
-                raise HTTPException(409, "Proposal exceeds the sandbox inventory policy")
-            insert = pg_insert if db.bind.dialect.name == "postgresql" else sqlite_insert
-            db.execute(insert(SandboxOrder).values(
-                tenant_id=key[0], execution_key=key[1], payload_hash=checksum, order_id=new_id(),
-            ).on_conflict_do_nothing(index_elements=["tenant_id", "execution_key"]))
-            order = db.get(SandboxOrder, key)
-            if order.payload_hash != checksum:
-                raise HTTPException(409, "Idempotency key is already bound to a different proposal")
-            return {"order_id": order.order_id, "payload_hash": order.payload_hash}
+        if (
+            proposal.sku not in INVENTORY
+            or proposal.inventory != INVENTORY[proposal.sku]
+            or proposal.quantity > proposal.inventory.on_hand
+        ):
+            raise HTTPException(409, "Proposal exceeds the sandbox inventory policy")
+        return create_receipt(tenant_id, execution_key, "order", proposal.model_dump())
+
+    @app.get("/tickets/{tenant_id}/{execution_key}")
+    def get_ticket(tenant_id: UUID, execution_key: UUID):
+        return get_receipt(tenant_id, execution_key, "ticket")
+
+    @app.put("/tickets/{tenant_id}/{execution_key}")
+    def create_ticket(tenant_id: UUID, execution_key: UUID, proposal: TicketProposal):
+        return create_receipt(tenant_id, execution_key, "ticket", proposal.model_dump())
 
     return app

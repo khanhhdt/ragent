@@ -80,8 +80,9 @@ class APIGateway:
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         self.client = httpx.Client(
             base_url=settings.llm_base_url.rstrip("/") + "/", headers=headers,
-            timeout=httpx.Timeout(settings.llm_timeout_seconds, connect=4),
+            timeout=httpx.Timeout(settings.llm_timeout_seconds, connect=4), trust_env=False,
         )
+        self.enable_thinking = settings.llm_enable_thinking
         self.timeout_seconds = settings.llm_timeout_seconds
         self.model = settings.llm_model
         self.input_rate = settings.llm_input_usd_per_million
@@ -146,14 +147,17 @@ class APIGateway:
         started = time.perf_counter()
         parts = []
         finished = False
-        with self.client.stream("POST", "chat/completions", json={
+        request = {
             "model": self.model, "stream": True, "stream_options": {"include_usage": True},
             "max_tokens": max_tokens, "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": instructions},
                 {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
             ],
-        }) as response:
+        }
+        if self.enable_thinking is not None:
+            request["chat_template_kwargs"] = {"enable_thinking": self.enable_thinking}
+        with self.client.stream("POST", "chat/completions", json=request) as response:
             response.raise_for_status()
             for line in response.iter_lines():
                 if time.perf_counter() - started > self.timeout_seconds:

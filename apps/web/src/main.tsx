@@ -7,7 +7,7 @@ import {
 import { api, auth, initializeAuth, json, source } from "./api";
 import "./style.css";
 
-type Profile = { id: string; tenant_id: string; role: string; department: string; model: string };
+type Profile = { id: string; tenant_id: string; role: string; department: string; model: string; features: { rag: boolean; agent: boolean } };
 type Citation = { title: string; page: number | null; quote: string; url: string; chunk_id: string };
 type Answer = { status: string; answer: string; citations: Citation[]; conversation_id: string };
 type Hit = { document_id: string; version_id: string; chunk_id: string; title: string; page: number | null; text: string };
@@ -16,17 +16,19 @@ type DocumentRow = {
   id: string; title: string; status: string; active_version_id: string | null; can_manage: boolean; acl?: ACL; error?: string;
 };
 type Proposal = { sku: string; quantity: number; inventory: { unit_price_cents: number; currency: string } };
+type WorkflowOption = { id: string; title: string };
 type Run = {
-  id: string; status: string; request: string; proposal: Proposal | null;
+  id: string; status: string; request: string; proposal: Proposal | { summary: string } | null;
   approval: { id: string; proposal_hash: string; decision: string | null } | null;
-  result: { order_id?: string; code?: string } | null;
+  result: { order_id?: string; ticket_id?: string; code?: string } | null;
+  knowledge?: { title: string; url: string }[];
 };
 type Evaluation = { id: string; status: string; result?: object };
 type Tab = "ask" | "docs" | "agent" | "approval" | "eval";
 const nav: { id: Tab; label: string; icon: typeof Search }[] = [
   { id: "ask", label: "Hỏi đáp & tìm kiếm", icon: MessageSquare },
   { id: "docs", label: "Tài liệu", icon: BookOpen },
-  { id: "agent", label: "Yêu cầu mua hàng", icon: Workflow },
+  { id: "agent", label: "Yêu cầu nghiệp vụ", icon: Workflow },
   { id: "approval", label: "Phê duyệt", icon: ShieldCheck },
   { id: "eval", label: "Đánh giá", icon: FlaskConical },
 ];
@@ -229,12 +231,17 @@ function RunDetails({ run, children }: { run: Run; children?: ReactNode }) {
   const proposal = run.proposal;
   return <article className="card answer">
     <div className="run-heading"><h2>{run.request}</h2><State value={run.status} /></div>
-    {proposal && <dl className="details">
+    {proposal && "sku" in proposal && <dl className="details">
       <div><dt>Mã hàng</dt><dd>{proposal.sku}</dd></div>
       <div><dt>Số lượng</dt><dd>{proposal.quantity}</dd></div>
       <div><dt>Tổng dự kiến</dt><dd>{new Intl.NumberFormat("vi-VN", { style: "currency", currency: proposal.inventory.currency })
         .format(proposal.inventory.unit_price_cents * proposal.quantity / 100)}</dd></div>
     </dl>}
+    {run.knowledge?.map(item => <button className="citation" key={item.url}
+      onClick={() => void openSource(item.url, item.title, null).catch(error => window.alert(message(error)))}>
+      <FileText size={18} /><span>{item.title}</span><ArrowUpRight size={16} />
+    </button>)}
+    {run.result?.ticket_id && <p>Mã ticket sandbox <code>{run.result.ticket_id}</code></p>}
     {run.result?.order_id && <p>Mã đơn sandbox <code>{run.result.order_id}</code></p>}
     {run.result?.code && <p>Mã kết quả <code>{run.result.code}</code></p>}
     {children}
@@ -242,10 +249,18 @@ function RunDetails({ run, children }: { run: Run; children?: ReactNode }) {
 }
 
 function Agent() {
+  const [workflows, setWorkflows] = useState<WorkflowOption[]>([]);
+  const [selected, setSelected] = useState("");
   const [request, setRequest] = useState("");
   const [run, setRun] = useState<Run | null>(null);
   const [runId, setRunId] = useState("");
   const { busy, error, work, setError } = useWork();
+  useEffect(() => {
+    void api<WorkflowOption[]>("/v1/agent/workflows").then(items => {
+      setWorkflows(items);
+      setSelected(items[0]?.id || "");
+    }).catch(e => setError(message(e)));
+  }, []);
   useEffect(() => {
     if (!runId) return;
     const load = () => api<Run>(`/v1/agent/runs/${runId}`).then(setRun).catch(e => setError(message(e)));
@@ -257,20 +272,24 @@ function Agent() {
     <form className="card ask-card" onSubmit={e => {
       e.preventDefault();
       void work(async () => {
-        const result = await api<{ id: string }>("/v1/agent/runs", json("POST", { request }));
+        const result = await api<{ id: string }>("/v1/agent/runs", json("POST", { workflow_id: selected, input: { request } }));
         setRun(null); setRunId(result.id); setRequest("");
       });
     }}>
-      <label htmlFor="purchase">Mô tả yêu cầu mua hàng</label>
+      <label htmlFor="workflow-choice">Quy trình</label>
+      <select id="workflow-choice" value={selected} onChange={e => setSelected(e.target.value)}>
+        {workflows.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}
+      </select>
+      <label htmlFor="purchase">Mô tả yêu cầu</label>
       <div className="query">
-        <input id="purchase" value={request} maxLength={2000} placeholder="Ví dụ: Mua 2 máy LAP-100"
+        <input id="purchase" value={request} maxLength={2000} placeholder={selected === "purchase" ? "Ví dụ: Mua 2 máy LAP-100" : "Ví dụ: Máy tính không kết nối được VPN"}
           onChange={e => setRequest(e.target.value)} />
-        <button className="primary" disabled={busy || !request.trim()}>Gửi yêu cầu <ArrowRight size={16} /></button>
+        <button className="primary" disabled={busy || !selected || !request.trim()}>Gửi yêu cầu <ArrowRight size={16} /></button>
       </div>
       <ErrorText error={error} />
     </form>
     {run ? <RunDetails run={run} /> : <Empty icon={<Workflow size={24} />}>
-      {runId ? "Đang xử lý yêu cầu…" : "Dùng mã LAP-100, MON-200 hoặc KEY-300 để thử luồng phê duyệt."}
+      {runId ? "Đang xử lý yêu cầu…" : "Chọn quy trình và gửi yêu cầu để theo dõi kết quả."}
     </Empty>}
   </div>;
 }
@@ -328,8 +347,8 @@ function Evaluate() {
 const descriptions: Record<Tab, string> = {
   ask: "Tra cứu tài liệu trong phạm vi quyền truy cập của bạn.",
   docs: "Tải lên, thay thế và chia sẻ tài liệu trong tổ chức.",
-  agent: "Tạo đề xuất mua hàng và theo dõi phê duyệt của quản lý.",
-  approval: "Xem xét đề xuất mua hàng từ phòng ban của bạn.",
+  agent: "Gửi yêu cầu theo quy trình đã được bật và theo dõi phê duyệt.",
+  approval: "Xem xét đề xuất từ phòng ban của bạn.",
   eval: "Đo chất lượng truy xuất và trích dẫn trên bộ câu hỏi có nhãn.",
 };
 
@@ -341,7 +360,11 @@ function App() {
   useEffect(() => {
     void initializeAuth()
       .then(async authenticated => {
-        if (authenticated) setProfile(await api<Profile>("/v1/me"));
+        if (authenticated) {
+          const account = await api<Profile>("/v1/me");
+          if (!account.features.rag) setTab("agent");
+          setProfile(account);
+        }
       }).catch(e => setError(message(e))).finally(() => setReady(true));
   }, []);
 
@@ -354,7 +377,8 @@ function App() {
     </div>
   </main>;
 
-  const menu = nav.filter(item => (item.id !== "approval" || profile.role === "manager")
+  const menu = nav.filter(item => (item.id === "agent" || item.id === "approval" ? profile.features.agent : profile.features.rag)
+    && (item.id !== "approval" || profile.role === "manager")
     && (item.id !== "eval" || profile.role === "operator"));
   return <div className="layout">
     <aside className="sidebar">
@@ -372,9 +396,9 @@ function App() {
     <main className="main">
       <header className="page-heading"><div><h1>{nav.find(item => item.id === tab)?.label}</h1>
         <p>{descriptions[tab]}</p></div>{profile.model === "fake" && <span className="mode"><FlaskConical size={15} /> Chế độ mô phỏng</span>}</header>
-      <div hidden={tab !== "ask"}><Ask /></div>
+      {profile.features.rag && <div hidden={tab !== "ask"}><Ask /></div>}
       {tab === "docs" && <Documents />}
-      <div hidden={tab !== "agent"}><Agent /></div>
+      {profile.features.agent && <div hidden={tab !== "agent"}><Agent /></div>}
       {tab === "approval" && <Approvals />}
       {tab === "eval" && <Evaluate />}
     </main>

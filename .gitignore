@@ -7,3 +7,6 @@ __pycache__/
 apps/web/node_modules/
 apps/web/dist/
 artifacts/
+.env.pilot
+.env.pilot.*
+!.env.pilot.example

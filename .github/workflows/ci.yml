@@ -33,6 +33,20 @@ jobs:
       - name: Web build
         working-directory: apps/web
         run: npm ci && npm run build
+      - name: Validate on-prem Compose profiles
+        env:
+          RAGENT_PILOT_ENV_FILE: .env.pilot.example
+          POSTGRES_PASSWORD: ci-config-placeholder
+        run: |
+          for profile in rag agent combined; do
+            sh infra/pilot.sh "$profile" --profile observe config --quiet
+          done
+          services=$(sh infra/pilot.sh rag config --services)
+          printf '%s\n' "$services" | grep -x qdrant
+          ! printf '%s\n' "$services" | grep -x sandbox
+          services=$(sh infra/pilot.sh agent config --services)
+          printf '%s\n' "$services" | grep -x sandbox
+          ! printf '%s\n' "$services" | grep -Ex 'qdrant|opensearch|seaweed'
       - name: Start Compose demo
         run: docker compose up -d --build --wait --wait-timeout 300
       - name: Test real OIDC, storage, indexes, and workflow
@@ -82,6 +96,8 @@ jobs:
           owner_repo=$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')
           echo "backend=ghcr.io/$owner_repo/backend:$TAG" >> "$GITHUB_OUTPUT"
           echo "web=ghcr.io/$owner_repo/web:$TAG" >> "$GITHUB_OUTPUT"
+          echo "pilot=ghcr.io/$owner_repo/backend-pilot:$TAG" >> "$GITHUB_OUTPUT"
+          echo "tunnel=ghcr.io/$owner_repo/ssh-tunnel:$TAG" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -92,3 +108,14 @@ jobs:
           context: apps/web
           push: true
           tags: ${{ steps.image.outputs.web }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-args: INSTALL_MODELS=1
+          push: true
+          tags: ${{ steps.image.outputs.pilot }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: infra/ssh-tunnel
+          push: true
+          tags: ${{ steps.image.outputs.tunnel }}

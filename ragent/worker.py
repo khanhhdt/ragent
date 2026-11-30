@@ -1,5 +1,6 @@
 import logging
 import signal
+from contextlib import nullcontext
 from threading import Event
 
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -21,8 +22,13 @@ def main():
         signal.signal(name, lambda *_: stop.set())
     start_http_server(9101)
     url = settings.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
-    with ConnectionPool(url, min_size=1, max_size=4, kwargs={"autocommit": True}) as pool:
-        services.checkpointer = PostgresSaver(pool)
+    pool_context = (
+        ConnectionPool(url, min_size=1, max_size=4, kwargs={"autocommit": True})
+        if settings.agent_enabled else nullcontext()
+    )
+    with pool_context as pool:
+        if pool:
+            services.checkpointer = PostgresSaver(pool)
         while not stop.is_set():
             try:
                 if not process_one(services):
