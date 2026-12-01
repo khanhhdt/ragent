@@ -14,7 +14,7 @@ from ragent.db import sessions
 from ragent.gateway import APIGateway
 from ragent.models import AgentRun, Approval, Base, Member, ToolExecution, utcnow
 from ragent.services import configure
-from ragent.source_sync import SourceManifest, synchronize
+from ragent.ingestion.source_sync import SourceManifest, synchronize
 
 
 def pilot_settings(**overrides):

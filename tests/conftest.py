@@ -16,8 +16,8 @@ from ragent.gateway import FakeGateway
 from ragent.indexes import FakeEmbedder
 from ragent.jobs import process_one
 from ragent.models import Base
-from ragent.retrieval import RAG
-from ragent.sandbox import SandboxClient, create_app as sandbox_app
+from ragent.rag.retrieval import RAG
+from ragent.agent.sandbox import SandboxClient, create_app as sandbox_app
 from ragent.services import Services
 from ragent.storage import LocalStorage
 
@@ -31,9 +31,9 @@ class MemoryIndexes:
 
     def write(self, chunks, vectors):
         self.by_vector.update((chunk.id, chunk) for chunk in chunks)
+        self.by_keyword.update((chunk.id, chunk) for chunk in chunks)
         if self.fail_write:
             raise RuntimeError("index unavailable")
-        self.by_keyword.update((chunk.id, chunk) for chunk in chunks)
 
     def delete(self, tenant, versions):
         for index in (self.by_vector, self.by_keyword):

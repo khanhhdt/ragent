@@ -5,8 +5,8 @@ from ragent.config import Settings
 from ragent.db import sessions
 from ragent.gateway import APIGateway, FakeGateway
 from ragent.indexes import BGEEmbedder, E5Embedder, FakeEmbedder, OpenVINOBGEEmbedder, Reranker, SearchIndexes
-from ragent.retrieval import RAG
-from ragent.sandbox import SandboxClient
+from ragent.rag.retrieval import RAG
+from ragent.agent.sandbox import SandboxClient
 from ragent.storage import S3Storage
 
 

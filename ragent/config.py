@@ -21,8 +21,7 @@ class Settings(BaseSettings):
     s3_secret_key: SecretStr = SecretStr("local-object-storage-key")
     s3_bucket: str = "ragent"
     qdrant_url: str = "http://localhost:6333"
-    opensearch_url: str = "http://localhost:9200"
-    index_name: str = "ragent_chunks_v1"
+    index_name: str = "ragent_hybrid_chunks_v2"
     embedder: Literal["e5", "bge", "fake"] = "e5"
     model_revision: str = "fd1525a9fd15316a2d503bf26ab031a61d056e98"
     embedding_model_path: str | None = None

@@ -6,7 +6,7 @@ Bộ test tách các dạng lỗi. Test ứng dụng dùng index giả lập có
 
 Quy mô thử nghiệm có 24 tài liệu Việt–Anh và 120 câu hỏi. Tập test giữ riêng tám chủ đề có nguồn cùng tám câu thiếu bằng chứng. Benchmark phải ghi phần cứng, trạng thái warm-up, niên bản index và model, tải, throughput và lỗi. Tỷ lệ trích dẫn so nguồn và sự có mặt của giá trị tham chiếu trong trích dẫn. Mức bao phủ câu có thể trả lời được báo riêng. Chấm faithfulness theo ngữ nghĩa cần thêm đánh giá thủ công.
 
-Những giả định cần đo lại trước khi mở rộng gồm tốc độ tạo danh sách ACL khi số phiên bản tăng, chi phí duy trì hai index, thời gian khóa tài liệu khi ingest file lớn và mức độ hữu ích của reranker trên dữ liệu Việt–Anh thực tế. Self-host inference, GPU OOM và Kubernetes nằm ngoài phạm vi release demo.
+Những giả định cần đo lại trước khi mở rộng gồm tốc độ tạo danh sách ACL khi số phiên bản tăng, RAM và độ trễ truy xuất Qdrant, thời gian khóa tài liệu khi ingest file lớn và mức độ hữu ích của reranker trên dữ liệu Việt–Anh thực tế. Self-host inference, GPU OOM và Kubernetes nằm ngoài phạm vi release demo.
 
 ## Kết quả kiểm chứng ngày 27/11/2026
 

@@ -1,9 +1,9 @@
 import hashlib
-import json
 import math
 import re
 from dataclasses import asdict, dataclass
 from functools import cached_property
+from unicodedata import normalize
 
 import httpx
 
@@ -129,56 +129,42 @@ class Reranker:
 class SearchIndexes:
     def __init__(self, settings: Settings, dimension: int):
         self.collection = f"/collections/{settings.index_name}"
-        self.index = f"/{settings.index_name}"
         self.dimension = dimension
         self.vectors = httpx.Client(base_url=settings.qdrant_url, timeout=10)
-        self.keywords = httpx.Client(base_url=settings.opensearch_url, timeout=10)
 
     def provision(self):
         status = self.vectors.get(self.collection)
         if status.status_code == 404:
             self.vectors.put(self.collection, json={
-                "vectors": {"size": self.dimension, "distance": "Cosine"}
+                "vectors": {"dense": {"size": self.dimension, "distance": "Cosine"}},
+                "sparse_vectors": {"bm25": {"modifier": "idf"}},
             }).raise_for_status()
         else:
-            info = status.raise_for_status().json()["result"]["config"]["params"]["vectors"]
-            if info["size"] != self.dimension:
-                raise RuntimeError("Existing index dimension does not match configured model")
+            params = status.raise_for_status().json()["result"]["config"]["params"]
+            dense = (params.get("vectors") or {}).get("dense", {})
+            bm25 = (params.get("sparse_vectors") or {}).get("bm25", {})
+            if (
+                dense.get("size") != self.dimension or dense.get("distance") != "Cosine"
+                or bm25.get("modifier") != "idf"
+            ):
+                raise RuntimeError("Incompatible Qdrant collection. Reindex with a new INDEX_NAME.")
         for field in ("tenant_id", "version_id"):
             self.vectors.put(f"{self.collection}/index", params={"wait": "true"}, json={
                 "field_name": field, "field_schema": "keyword",
             }).raise_for_status()
-        status = self.keywords.head(self.index)
-        if status.status_code == 404:
-            self.keywords.put(self.index, json={
-                "settings": {"number_of_shards": 1, "number_of_replicas": 0},
-                "mappings": {"properties": {
-                    "id": {"type": "keyword"}, "tenant_id": {"type": "keyword"},
-                    "version_id": {"type": "keyword"}, "text": {"type": "text"},
-                    "page": {"type": "integer"},
-                }},
-            }).raise_for_status()
-        else:
-            status.raise_for_status()
 
     def write(self, chunks: list[Chunk], vectors: list[list[float]]):
         points = [
-            {"id": chunk.id, "vector": vector, "payload": asdict(chunk)}
+            {
+                "id": chunk.id,
+                "vector": {"dense": vector, "bm25": self._bm25(chunk.text)},
+                "payload": asdict(chunk),
+            }
             for chunk, vector in zip(chunks, vectors, strict=True)
         ]
         self.vectors.put(f"{self.collection}/points", params={"wait": "true"}, json={
             "points": points,
         }).raise_for_status()
-
-        lines = []
-        for chunk in chunks:
-            lines.extend([json.dumps({"index": {"_id": chunk.id}}), json.dumps(asdict(chunk))])
-        result = self.keywords.post(
-            f"{self.index}/_bulk", params={"refresh": "wait_for"},
-            content="\n".join(lines) + "\n", headers={"Content-Type": "application/x-ndjson"},
-        ).raise_for_status().json()
-        if result.get("errors"):
-            raise RuntimeError("OpenSearch rejected a bulk write")
 
     def delete(self, tenant_id: str, version_ids: list[str]):
         if not version_ids:
@@ -186,29 +172,29 @@ class SearchIndexes:
         self.vectors.post(f"{self.collection}/points/delete", params={"wait": "true"}, json={
             "filter": self._vector_filter(tenant_id, version_ids)
         }).raise_for_status()
-        result = self.keywords.post(
-            f"{self.index}/_delete_by_query", params={"refresh": "true"},
-            json={"query": {"bool": {"filter": self._keyword_filters(tenant_id, version_ids)}}},
-        ).raise_for_status().json()
-        if result.get("failures") or result.get("timed_out"):
-            raise RuntimeError("OpenSearch did not complete deletion")
 
     def vector(self, tenant_id: str, version_ids: list[str], vector: list[float], limit: int) -> list[Chunk]:
+        return self._query(tenant_id, version_ids, vector, "dense", limit)
+
+    def keyword(self, tenant_id: str, version_ids: list[str], query: str, limit: int) -> list[Chunk]:
+        return self._query(tenant_id, version_ids, self._bm25(query), "bm25", limit)
+
+    def _query(
+        self, tenant_id: str, version_ids: list[str], query: list[float] | dict, using: str, limit: int,
+    ) -> list[Chunk]:
         response = self.vectors.post(f"{self.collection}/points/query", json={
-            "query": vector, "filter": self._vector_filter(tenant_id, version_ids),
+            "query": query, "using": using, "filter": self._vector_filter(tenant_id, version_ids),
             "limit": limit, "with_payload": True,
         }).raise_for_status().json()
         return [Chunk(**item["payload"]) for item in response["result"]["points"]]
 
-    def keyword(self, tenant_id: str, version_ids: list[str], query: str, limit: int) -> list[Chunk]:
-        response = self.keywords.post(f"{self.index}/_search", json={
-            "size": limit, "query": {"bool": {
-                "must": [{"match": {"text": query}}], "filter": self._keyword_filters(tenant_id, version_ids),
-            }},
-        }).raise_for_status().json()
-        if response.get("timed_out") or response.get("_shards", {}).get("failed"):
-            raise RuntimeError("OpenSearch returned a partial result")
-        return [Chunk(**item["_source"]) for item in response["hits"]["hits"]]
+    @staticmethod
+    def _bm25(text: str) -> dict:
+        return {
+            "model": "qdrant/bm25",
+            "text": normalize("NFC", text),
+            "options": {"language": "none", "tokenizer": "word"},
+        }
 
     @staticmethod
     def _vector_filter(tenant_id: str, version_ids: list[str]) -> dict:
@@ -216,7 +202,3 @@ class SearchIndexes:
             {"key": "tenant_id", "match": {"value": tenant_id}},
             {"key": "version_id", "match": {"any": version_ids}},
         ]}
-
-    @staticmethod
-    def _keyword_filters(tenant_id: str, version_ids: list[str]) -> list[dict]:
-        return [{"term": {"tenant_id": tenant_id}}, {"terms": {"version_id": version_ids}}]

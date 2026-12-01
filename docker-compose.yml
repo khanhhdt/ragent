@@ -15,8 +15,7 @@ x-app: &app
     S3_ACCESS_KEY: ${S3_ACCESS_KEY:-ragent}
     S3_SECRET_KEY: ${S3_SECRET_KEY:-local-object-storage-key}
     QDRANT_URL: http://qdrant:6333
-    OPENSEARCH_URL: http://opensearch:9200
-    INDEX_NAME: ${INDEX_NAME:-ragent_fake_chunks_v1}
+    INDEX_NAME: ${INDEX_NAME:-ragent_fake_hybrid_chunks_v2}
     EMBEDDER: ${EMBEDDER:-fake}
     MODEL_REVISION: ${MODEL_REVISION:-fd1525a9fd15316a2d503bf26ab031a61d056e98}
     EMBEDDING_MODEL_PATH: ${EMBEDDING_MODEL_PATH:-}
@@ -65,21 +64,6 @@ services:
     image: qdrant/qdrant:v1.15.5
     volumes:
       - qdrant:/qdrant/storage
-
-  opensearch:
-    image: opensearchproject/opensearch:3.3.2
-    environment:
-      discovery.type: single-node
-      DISABLE_INSTALL_DEMO_CONFIG: "true"
-      DISABLE_SECURITY_PLUGIN: "true"
-      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
-    volumes:
-      - opensearch:/usr/share/opensearch/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent 'http://localhost:9200/_cluster/health?wait_for_status=yellow' || exit 1"]
-      interval: 6s
-      timeout: 5s
-      retries: 20
 
   seaweed:
     image: chrislusf/seaweedfs:4.06
@@ -139,8 +123,6 @@ services:
     command: ["sh", "-ec", "alembic upgrade head && python -m ragent.bootstrap setup-workflows && python -m ragent.bootstrap seed-demo && python -m ragent.bootstrap provision"]
     depends_on:
       postgres:
-        condition: service_healthy
-      opensearch:
         condition: service_healthy
       qdrant:
         condition: service_started
@@ -225,7 +207,6 @@ services:
 volumes:
   postgres:
   qdrant:
-  opensearch:
   s3:
   api_model_cache:
   worker_model_cache:

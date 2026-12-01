@@ -18,7 +18,7 @@ Sao chép [.env.pilot.example](../.env.pilot.example) thành `.env.pilot`. Đặ
 - Trên môi trường pilot, đội vận hành áp dụng allowlist egress ở firewall hoặc hạ tầng container cho IdP, SSH và các endpoint nội bộ đã duyệt. Dùng reverse proxy TLS trước cổng web loopback. Giữ kho dữ liệu, chỉ mục và metrics trong mạng vận hành. Xác nhận phạm vi dữ liệu được phép gửi đến máy chủ vLLM trước khi dùng dữ liệu thật.
 - Đặt artifact từ revision đã phê duyệt vào `RAGENT_MODEL_DIR/bge-m3` cho profile có RAG. Đặt `EMBEDDING_MODEL_REVISION` đúng với artifact và lưu SHA-256 của artifact trong hồ sơ phát hành. Có thể đặt reranker tại `RAGENT_MODEL_DIR/bge-reranker-v2-m3`, cấu hình `RERANKER_MODEL=/models/bge-reranker-v2-m3` và `RERANKER_REVISION` để so sánh. Chỉ bật `ENABLE_RERANKER=true` sau khi đạt mục tiêu chất lượng và độ trễ.
 
-Dùng một Compose project mới cho mỗi cấu hình khi kiểm chứng cài đặt độc lập. Profile `rag` có hai chỉ mục và không cần sandbox, `agent` có sandbox và không cần chỉ mục, còn `combined` có cả hai. Profile `observe` bật Prometheus, Grafana và Jaeger.
+Dùng một Compose project mới cho mỗi cấu hình khi kiểm chứng cài đặt độc lập. Profile `rag` dùng Qdrant cho dense và BM25. Profile `agent` dùng sandbox. Profile `combined` dùng cả Qdrant và sandbox. Profile `observe` bật Prometheus, Grafana và Jaeger.
 
 ```sh
 sh infra/pilot.sh combined --profile observe up -d --build --wait
@@ -78,7 +78,7 @@ k6 run --summary-export artifacts/pilot-search-10.json benchmarks/k6/pilot.js
 
 Ngưỡng HTTP trong ví dụ chỉ minh họa cú pháp. Dùng ngưỡng đã chốt của doanh nghiệp khi lưu báo cáo nghiệm thu.
 
-## Kết quả kiểm thử cục bộ
+## Kết quả kiểm thử cục bộ trước khi chuyển BM25 sang Qdrant
 
 - **Hợp đồng và nâng cấp.** 29 ca pytest qua, gồm 4 ca trên Compose với PostgreSQL, Keycloak, SeaweedFS, Qdrant và OpenSearch. Bao gồm migration 0002 với run và receipt cũ, đổi ACL, thu hồi quyền, duyệt đồng thời và tạo ticket sau duyệt. Báo cáo `artifacts/on-prem-complete-tests.xml`.
 - **Cấu hình và SSH.** Ba profile `rag`, `agent` và `combined` khởi động trong các Compose project riêng với endpoint model giả lập. Image tunnel mở được `/v1/models` trên loopback của máy SSH bằng khóa dịch vụ và kiểm tra host key. Báo cáo `artifacts/on-prem-ssh-smoke.json` và `artifacts/on-prem-*-profile.log`.

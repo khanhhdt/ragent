@@ -6,7 +6,7 @@ Hướng dẫn cài ba cấu hình on-prem và kiểm thử theo chặng nằm t
 
 ## Chạy demo
 
-Cần Docker Engine với Compose, khoảng 6 GB RAM trống và các cổng local 3000, 8080. OpenSearch trên Linux có thể yêu cầu host đặt `vm.max_map_count` ít nhất 262144.
+Cần Docker Engine với Compose, khoảng 6 GB RAM trống và các cổng local 3000, 8080.
 
 ```sh
 docker compose up -d --build --wait --wait-timeout 300
@@ -21,7 +21,7 @@ Mở [ứng dụng](http://localhost:3000). Các tài khoản mẫu dùng mật 
 
 Để thử từ đầu, tải một file TXT có câu “Thời hạn duyệt mua hàng là 48 giờ.”, đợi trạng thái **Sẵn sàng** và đặt câu hỏi “Thời hạn duyệt mua hàng là bao lâu?”. Chọn nguồn để mở đúng phiên bản. Tạo yêu cầu “Mua 2 máy LAP-100”, rồi dùng tài khoản Linh trong cửa sổ riêng để duyệt. Tài khoản Alice thấy mã đơn sandbox khi workflow hoàn thành.
 
-Cấu hình Compose mặc định dùng embedding và LLM giả lập để chạy bằng CPU và không cần API key. Các dịch vụ OIDC, PostgreSQL, OpenSearch, Qdrant, object storage và sandbox vẫn chạy thật. Thay cấu hình qua các biến trong [.env.example](.env.example). Dùng tài khoản và dữ liệu tổng hợp đi kèm khi chạy cấu hình demo.
+Cấu hình Compose mặc định dùng embedding và LLM giả lập để chạy bằng CPU và không cần API key. Các dịch vụ OIDC, PostgreSQL, Qdrant, object storage và sandbox vẫn chạy thật. Qdrant lưu dense vector và sparse BM25 cùng một collection, còn ứng dụng hợp nhất hai danh sách bằng RRF. Thay cấu hình qua [.env.example](.env.example). Với dữ liệu từ bản dùng OpenSearch, làm theo [quy trình chuyển index](docs/runbook.md#chuyển-sang-bm25-trong-qdrant).
 
 Để dùng Qwen qua vLLM nội bộ trên Tailscale, đặt `LLM_MODE=api`, `LLM_BOUNDARY=internal` và `LLM_ENABLE_THINKING=false` trong `.env` cục bộ. Đặt `LLM_BASE_URL` theo địa chỉ vLLM với hậu tố `/v1`, `LLM_MODEL` theo ID do `/v1/models` công bố và `LLM_API_KEY` theo credential của vLLM. Sau khi nạp lại Compose, kiểm tra model bằng `docker compose exec -T api python -m ragent.model_probe`.
 
@@ -37,7 +37,7 @@ uv run pytest -m 'not services'
 
 Corpus thử nghiệm có 24 tài liệu và 120 câu hỏi có nhãn. Tập tune gồm 80 câu, tập test gồm 40 câu. Các phiên bản corpus và câu hỏi được lưu ở [evaluation/](evaluation/). Lệnh seed gửi các tài liệu qua API bằng tài khoản Alice và cấp quyền đọc cho phòng `ops`. Báo cáo ghi hash dataset và kết quả của từng phương pháp.
 
-Để đánh giá embedding thật, đặt `INSTALL_MODELS=1`, `EMBEDDER=e5` và `INDEX_NAME=ragent_e5_chunks_v1`. Build lại và dựng index mới từ các tài liệu đã tải.
+Để đánh giá embedding thật, đặt `INSTALL_MODELS=1`, `EMBEDDER=e5` và `INDEX_NAME=ragent_e5_hybrid_chunks_v2`. Build lại và dựng index mới từ các tài liệu đã tải.
 
 ```sh
 docker compose up -d --build --wait --wait-timeout 300

@@ -7,7 +7,7 @@ from ragent.contracts import Proposal, TicketProposal, WorkflowInput
 from ragent.gateway import InvalidPurchase
 from ragent.models import AgentRun, Member, Tenant
 from ragent.observability import operation
-from ragent.sandbox import UnknownSKU
+from ragent.agent.sandbox import UnknownSKU
 
 
 @dataclass(frozen=True)

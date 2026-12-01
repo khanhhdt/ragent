@@ -6,15 +6,13 @@ flowchart LR
     Browser --> Nginx --> API[FastAPI]
     API --> PG[(PostgreSQL)]
     API --> S3[(SeaweedFS S3)]
-    API --> Q[(Qdrant)]
-    API --> OS[(OpenSearch)]
+    API --> Q[("Qdrant · dense + BM25")]
     API --> Model[LLM gateway]
     Model -->|Pilot SSH forward| vLLM[Internal vLLM]
     Source[Versioned source manifest] -->|Sync and ACL snapshot| PG
     PG -->|Job queue| Worker
     Worker -->|parse OCR and embed| S3
     Worker --> Q
-    Worker --> OS
     Worker -->|LangGraph checkpoint| PG
     Worker --> Sandbox[Purchase and ticket connectors]
     Worker --> Model
@@ -28,6 +26,14 @@ PostgreSQL lưu danh tính ứng dụng và nguồn sự thật cho quyền truy
 `conversations` và `messages` thuộc tenant và người tạo. Mỗi câu trả lời lưu mọi phiên bản đã gửi vào ngữ cảnh để việc thu hồi quyền áp dụng cả vào lịch sử. Mỗi lần hỏi dùng ngữ cảnh truy xuất mới. `document_sources` và `source_documents` theo dõi revision và ID ổn định trong manifest. LangChain ghép truy xuất có ACL với bước tạo câu trả lời có trích dẫn.
 
 `agent_runs` ghim ID và phiên bản workflow. `approvals` gắn với hành động, hash của đề xuất và hạn duyệt. LangGraph giữ checkpoint trong PostgreSQL. `tool_executions` lưu khóa idempotency và trạng thái đối soát. Connector mẫu ghi receipt theo tenant và khóa thực thi trong `sandbox_orders`, với cột `kind` phân biệt đơn hàng và ticket. `audit_events` giữ dấu vết xử lý. `evaluation_runs` lưu cấu hình và kết quả có phiên bản.
+
+## Các package backend
+
+- [`ragent/ingestion/`](../ragent/ingestion/) xử lý upload, phiên bản và quyền tài liệu, parse/OCR, đồng bộ nguồn, reindex và các job tài liệu.
+- [`ragent/rag/`](../ragent/rag/) xử lý tìm kiếm, chọn ngữ cảnh, hỏi đáp có trích dẫn, lịch sử và evaluation.
+- [`ragent/agent/`](../ragent/agent/) quản lý workflow LangGraph, phê duyệt, thực thi tool, receipt và sandbox.
+
+`ragent/api.py` lắp các router theo profile. `ragent/worker.py` lấy job từ hàng đợi PostgreSQL và dùng `ragent/jobs.py` để dispatch và xử lý retry.
 
 FastAPI tạo OpenAPI từ schema. Có thể xem ở `/docs` bên trong dịch vụ API hoặc xuất bằng lệnh sau.
 

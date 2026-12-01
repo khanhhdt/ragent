@@ -43,10 +43,10 @@ jobs:
           done
           services=$(sh infra/pilot.sh rag config --services)
           printf '%s\n' "$services" | grep -x qdrant
-          ! printf '%s\n' "$services" | grep -x sandbox
+          ! printf '%s\n' "$services" | grep -Ex 'sandbox|opensearch'
           services=$(sh infra/pilot.sh agent config --services)
           printf '%s\n' "$services" | grep -x sandbox
-          ! printf '%s\n' "$services" | grep -Ex 'qdrant|opensearch|seaweed'
+          ! printf '%s\n' "$services" | grep -Ex 'qdrant|seaweed'
       - name: Start Compose demo
         run: docker compose up -d --build --wait --wait-timeout 300
       - name: Test real OIDC, storage, indexes, and workflow

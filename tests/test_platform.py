@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from evaluation.run import retrieval_scores
 from ragent.bootstrap import demo_id
-from ragent.documents import InvalidDocument, extract_chunks
+from ragent.ingestion.documents import InvalidDocument, extract_chunks
 from ragent.gateway import Claim, Grounding
 from ragent.models import AgentRun, DocumentVersion, Job, Member, SandboxOrder, utcnow
 

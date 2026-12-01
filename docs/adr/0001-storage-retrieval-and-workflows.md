@@ -1,8 +1,8 @@
 # ADR 0001 · Truy xuất, phân quyền và tính nhất quán
 
-## Chọn Qdrant và OpenSearch
+## Truy xuất dense và BM25 trong Qdrant
 
-Dùng OpenSearch để kiểm tra baseline BM25 độc lập, Qdrant để kiểm tra vector retrieval và hợp nhất bằng RRF. Hai index có thể đánh đổi chất lượng, p95, kích thước bộ nhớ và công vận hành một cách đo được. PostgreSQL + pgvector phù hợp nếu cần giảm số dịch vụ. Milvus đáng cân nhắc khi workload ANN và khả năng triển khai phân tán chi phối. So sánh trên cùng corpus, recall, tải và điều kiện ACL trước khi quyết định thay đổi.
+Qdrant lưu embedding dense và sparse vector BM25 cùng payload của mỗi chunk. Qdrant tạo sparse vector bằng `qdrant/bm25` và tính IDF khi truy vấn. Ứng dụng chạy hai truy vấn có cùng bộ lọc rồi hợp nhất bằng RRF. Một lần upsert hoặc xóa áp dụng cho cả hai trường vector. Thay đổi này bỏ dịch vụ OpenSearch để giảm RAM và số dịch vụ phải vận hành. [BM25 trong Qdrant](https://qdrant.tech/documentation/inference/inference-bm25/)
 
 PostgreSQL tính danh sách phiên bản active được phép. Mỗi truy vấn index buộc có tenant và danh sách đó. Hệ thống kiểm tra lại quyền trước khi gửi ngữ cảnh và trước khi trả trích dẫn. Khi danh sách vượt ngưỡng 10.000 phiên bản, truy vấn báo lỗi. Quy mô lớn hơn cần thử routing theo tenant, filter theo nhóm quyền và độ trễ thu hồi quyền, sau đó chứng minh ACL và p95 cùng đạt ở từng nấc.
 
