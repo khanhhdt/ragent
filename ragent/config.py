@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     embedder: Literal["e5", "bge", "fake"] = "e5"
     model_revision: str = "fd1525a9fd15316a2d503bf26ab031a61d056e98"
     embedding_model_path: str | None = None
+    model_backend: Literal["torch", "openvino"] = "torch"
     model_device: str = "cpu"
     enable_reranker: bool = False
     reranker_model: str = ""
@@ -71,6 +72,11 @@ class Settings(BaseSettings):
             raise ValueError("LLM_MODEL is required when LLM_MODE=api")
         if self.enable_reranker and not self.reranker_model:
             raise ValueError("RERANKER_MODEL is required when ENABLE_RERANKER=true")
+        if self.rag_enabled and self.model_backend == "openvino":
+            if self.model_device != "cpu" or self.embedder != "bge" or not self.embedding_model_path:
+                raise ValueError("OpenVINO requires CPU and a local BGE-M3 artifact")
+            if self.reranker_model and not self.reranker_model.startswith("/"):
+                raise ValueError("OpenVINO reranking requires an absolute local RERANKER_MODEL path")
         if self.deployment == "pilot":
             if self.llm_mode != "api" or self.llm_boundary != "internal":
                 raise ValueError("Pilot requires a trusted internal model endpoint")

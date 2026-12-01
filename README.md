@@ -23,6 +23,8 @@ Mở [ứng dụng](http://localhost:3000). Các tài khoản mẫu dùng mật 
 
 Cấu hình Compose mặc định dùng embedding và LLM giả lập để chạy bằng CPU và không cần API key. Các dịch vụ OIDC, PostgreSQL, OpenSearch, Qdrant, object storage và sandbox vẫn chạy thật. Thay cấu hình qua các biến trong [.env.example](.env.example). Dùng tài khoản và dữ liệu tổng hợp đi kèm khi chạy cấu hình demo.
 
+Để dùng Qwen qua vLLM nội bộ trên Tailscale, đặt `LLM_MODE=api`, `LLM_BOUNDARY=internal` và `LLM_ENABLE_THINKING=false` trong `.env` cục bộ. Đặt `LLM_BASE_URL` theo địa chỉ vLLM với hậu tố `/v1`, `LLM_MODEL` theo ID do `/v1/models` công bố và `LLM_API_KEY` theo credential của vLLM. Sau khi nạp lại Compose, kiểm tra model bằng `docker compose exec -T api python -m ragent.model_probe`.
+
 ## Evaluation và benchmark
 
 ```sh
@@ -42,6 +44,10 @@ docker compose up -d --build --wait --wait-timeout 300
 docker compose exec -T worker python -m ragent.reindex
 docker compose exec -T worker python -m evaluation.run --split test --retrieval-only
 ```
+
+Để chạy BGE-M3 từ artifact cục bộ, đặt `EMBEDDER=bge`, `EMBEDDING_MODEL_PATH=/models/bge-m3` và `MODEL_REVISION` theo revision đã tải. Compose mount `RAGENT_MODEL_DIR` ở `/models`. Dựng index riêng bằng image đã cài `INSTALL_MODELS=1`, kiểm tra dữ liệu trước khi chuyển API và worker sang tên index mới. Để bật reranking, đặt `RERANKER_MODEL=/models/bge-reranker-v2-m3`, `RERANKER_REVISION` theo artifact và `ENABLE_RERANKER=true`.
+
+Bản INT8 trên CPU dùng `INSTALL_MODELS=1`, `INSTALL_OPENVINO=1`, `EMBEDDER=bge`, `MODEL_BACKEND=openvino`, `MODEL_DEVICE=cpu`, `EMBEDDING_MODEL_PATH=/models/bge-m3-int8-ov` và `RERANKER_MODEL=/models/bge-reranker-v2-m3-int8-ov`. Đặt các revision theo artifact tương ứng và dùng tên index mới khi chuyển từ Torch sang OpenVINO, kể cả khi số chiều vector giống nhau. `MODEL_CPU_THREADS` điều khiển số luồng suy luận mỗi model.
 
 Để đo generation thật, cấu hình `LLM_MODE=api`, `LLM_MODEL`, `LLM_BASE_URL`, nguồn bí mật `LLM_API_KEY` và đơn giá input/output. Adapter cần endpoint Chat Completions hỗ trợ JSON mode, streaming và usage. Với môi trường mới chứa corpus tổng hợp, bật `DEMO_ALLOW_EXTERNAL_LLM=true` trước khi seed tenant alpha. Giá trị này chỉ áp dụng khi tạo tenant. Với môi trường đã seed, operator cập nhật cờ chính sách của tenant bằng quy trình quản trị DB đã được cấp quyền. Tenant beta giữ mặc định từ chối. Đặt `RERANKER_MODEL=BAAI/bge-reranker-v2-m3` và pin `RERANKER_REVISION` khi so sánh reranking. Chỉ đặt `ENABLE_RERANKER=true` sau khi kết quả evaluation phù hợp.
 

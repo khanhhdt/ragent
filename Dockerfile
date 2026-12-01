@@ -4,6 +4,7 @@ FROM python:3.12-slim-bookworm
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 ARG INSTALL_MODELS=0
+ARG INSTALL_OPENVINO=0
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie \
@@ -22,6 +23,9 @@ RUN uv export --locked --no-dev --no-hashes --no-emit-project --format requireme
          pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
          && pip install --no-cache-dir '.[models]'; \
        fi
+RUN if [ "$INSTALL_OPENVINO" = 1 ]; then \
+      pip install --no-cache-dir openvino==2026.5.0; \
+    fi
 COPY alembic.ini ./
 COPY migrations ./migrations
 USER app

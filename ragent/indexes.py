@@ -8,6 +8,7 @@ from functools import cached_property
 import httpx
 
 from ragent.config import Settings
+from ragent.openvino_model import OpenVINOModel
 
 
 @dataclass
@@ -55,6 +56,30 @@ class BGEEmbedder(E5Embedder):
     passage_prefix = ""
 
 
+class OpenVINOBGEEmbedder:
+    dimension = BGEEmbedder.dimension
+
+    def __init__(self, path: str):
+        self.model = OpenVINOModel(path)
+
+    def passages(self, texts: list[str]) -> list[list[float]]:
+        from numpy.linalg import norm
+
+        # Group similar lengths to keep padding from dominating CPU inference.
+        order = sorted(range(len(texts)), key=lambda index: len(texts[index]))
+        vectors = [[] for _ in texts]
+        for offset in range(0, len(texts), 16):
+            batch = order[offset:offset + 16]
+            cls_vectors = self.model.predict([texts[index] for index in batch])[:, 0, :]
+            normalized = cls_vectors / norm(cls_vectors, axis=1, keepdims=True)
+            for index, vector in zip(batch, normalized.tolist(), strict=True):
+                vectors[index] = vector
+        return vectors
+
+    def query(self, text: str) -> list[float]:
+        return self.passages([text])[0]
+
+
 class FakeEmbedder:
     dimension = 32
 
@@ -71,11 +96,15 @@ class FakeEmbedder:
 
 
 class Reranker:
-    def __init__(self, name: str, revision: str | None, device: str = "cpu", local_only=False):
+    def __init__(
+        self, name: str, revision: str | None, device: str = "cpu", local_only=False,
+        backend: str = "torch",
+    ):
         self.name = name
         self.revision = revision
         self.device = device
         self.local_only = local_only
+        self.openvino_model = OpenVINOModel(name) if backend == "openvino" else None
 
     @cached_property
     def model(self):
@@ -86,7 +115,13 @@ class Reranker:
         )
 
     def rank(self, query: str, chunks: list[Chunk]) -> list[Chunk]:
-        scores = self.model.predict([(query, chunk.text) for chunk in chunks], batch_size=8)
+        if self.openvino_model is not None:
+            scores = []
+            for offset in range(0, len(chunks), 8):
+                passages = [chunk.text for chunk in chunks[offset:offset + 8]]
+                scores.extend(self.openvino_model.predict([query] * len(passages), passages).ravel().tolist())
+        else:
+            scores = self.model.predict([(query, chunk.text) for chunk in chunks], batch_size=8)
         ranked = sorted(zip(scores, chunks, strict=True), key=lambda item: float(item[0]), reverse=True)
         return [chunk for _, chunk in ranked]
 

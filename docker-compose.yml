@@ -6,6 +6,7 @@ x-app: &app
     context: .
     args:
       INSTALL_MODELS: ${INSTALL_MODELS:-0}
+      INSTALL_OPENVINO: ${INSTALL_OPENVINO:-0}
   environment: &app-env
     DATABASE_URL: postgresql+psycopg://ragent:${POSTGRES_PASSWORD:-ragent-local}@postgres:5432/ragent
     OIDC_ISSUER: ${OIDC_PUBLIC_URL:-http://localhost:8080}/realms/ragent
@@ -18,6 +19,9 @@ x-app: &app
     INDEX_NAME: ${INDEX_NAME:-ragent_fake_chunks_v1}
     EMBEDDER: ${EMBEDDER:-fake}
     MODEL_REVISION: ${MODEL_REVISION:-fd1525a9fd15316a2d503bf26ab031a61d056e98}
+    EMBEDDING_MODEL_PATH: ${EMBEDDING_MODEL_PATH:-}
+    MODEL_BACKEND: ${MODEL_BACKEND:-torch}
+    MODEL_DEVICE: ${MODEL_DEVICE:-cpu}
     ENABLE_RERANKER: ${ENABLE_RERANKER:-false}
     RERANKER_MODEL: ${RERANKER_MODEL:-}
     RERANKER_REVISION: ${RERANKER_REVISION:-}
@@ -25,9 +29,11 @@ x-app: &app
     UPLOAD_LIMIT_PER_MINUTE: ${UPLOAD_LIMIT_PER_MINUTE:-30}
     OCR_ENABLED: ${OCR_ENABLED:-true}
     LLM_MODE: ${LLM_MODE:-fake}
+    LLM_BOUNDARY: ${LLM_BOUNDARY:-external}
     LLM_MODEL: ${LLM_MODEL:-}
     LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
     LLM_API_KEY: ${LLM_API_KEY:-}
+    LLM_ENABLE_THINKING: ${LLM_ENABLE_THINKING:-}
     LLM_INPUT_USD_PER_MILLION: ${LLM_INPUT_USD_PER_MILLION:-0}
     LLM_OUTPUT_USD_PER_MILLION: ${LLM_OUTPUT_USD_PER_MILLION:-0}
     SANDBOX_URL: http://sandbox:8001
@@ -36,6 +42,7 @@ x-app: &app
     OTEL_ENDPOINT: ${OTEL_ENDPOINT:-}
     HF_HOME: /home/app/model-cache
     HF_HUB_DISABLE_XET: "1"
+    OPENVINO_TELEMETRY_OPTOUT: "1"
     OMP_NUM_THREADS: ${MODEL_CPU_THREADS:-2}
   init: true
 
@@ -147,6 +154,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - api_model_cache:/home/app/model-cache
+      - ${RAGENT_MODEL_DIR:-./artifacts/models}:/models:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=3).close()"]
       interval: 5s
@@ -163,6 +171,7 @@ services:
         condition: service_started
     volumes:
       - worker_model_cache:/home/app/model-cache
+      - ${RAGENT_MODEL_DIR:-./artifacts/models}:/models:ro
 
   sandbox:
     <<: *app

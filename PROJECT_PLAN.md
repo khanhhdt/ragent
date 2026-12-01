@@ -132,13 +132,12 @@ Mô-đun có thể được tách thành dịch vụ riêng khi đo được nhu
 | Backend | Python, FastAPI, Pydantic | API async, validation |
 | RAG | LangChain | Kiểm soát retrieval và evaluation |
 | Agent | LangGraph | Stateful workflow, checkpoint |
-| Vector search | Qdrant | Metadata filtering, triển khai thuận tiện |
-| Keyword search | OpenSearch | BM25 và full-text search |
+| Vector search | Qdrant | Metadata filtering, Hybrid search (dense + BM25), triển khai thuận tiện |
 | Embedding / reranker | BGE (bge-m3 / bge-reranker-v2-m3) | Benchmark trên dữ liệu tiếng Việt và tiếng Anh |
 | Database | PostgreSQL | Metadata, ACL, workflow state |
 | Queue | PostgreSQL | Dùng hàng đợi hiện có và đo tải trước khi tách |
 | Object storage | Kho tương thích S3, SeaweedFS mặc định | Lưu tài liệu gốc trong phạm vi triển khai |
-| LLM | Endpoint tương thích OpenAI trong mạng nội bộ, vLLM khi cấu hình GPU phù hợp | Chuẩn hóa hợp đồng gọi model và tách cấu hình theo môi trường |
+| LLM | OpenAI API tương thích nội bộ, vLLM khi cấu hình GPU phù hợp | Chuẩn hóa hợp đồng gọi model và tách cấu hình theo môi trường |
 | Observability | OpenTelemetry, Prometheus, Grafana | Tracing và metrics |
 | Deployment | Docker Compose, GitHub Actions; Kubernetes ở giai đoạn mở rộng | Giảm độ phức tạp ban đầu |
 | Testing | pytest, k6 | Unit, integration, load test |

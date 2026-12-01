@@ -54,6 +54,11 @@ class MemoryIndexes:
         ][:limit]
 
 
+@pytest.fixture(autouse=True)
+def ignore_local_deployment_settings(monkeypatch):
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     settings = Settings(

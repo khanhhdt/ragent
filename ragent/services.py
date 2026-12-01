@@ -4,7 +4,7 @@ from typing import Any
 from ragent.config import Settings
 from ragent.db import sessions
 from ragent.gateway import APIGateway, FakeGateway
-from ragent.indexes import BGEEmbedder, E5Embedder, FakeEmbedder, Reranker, SearchIndexes
+from ragent.indexes import BGEEmbedder, E5Embedder, FakeEmbedder, OpenVINOBGEEmbedder, Reranker, SearchIndexes
 from ragent.retrieval import RAG
 from ragent.sandbox import SandboxClient
 from ragent.storage import S3Storage
@@ -30,6 +30,8 @@ def configure(settings: Settings) -> Services:
         storage = S3Storage(settings)
         if settings.embedder == "fake":
             embedder = FakeEmbedder()
+        elif settings.model_backend == "openvino":
+            embedder = OpenVINOBGEEmbedder(settings.embedding_model_path)
         else:
             model = BGEEmbedder if settings.embedder == "bge" else E5Embedder
             embedder = model(settings.model_revision, settings.embedding_model_path, settings.model_device)
@@ -38,7 +40,8 @@ def configure(settings: Settings) -> Services:
         if settings.reranker_model:
             reranker = Reranker(
                 settings.reranker_model, settings.reranker_revision, settings.model_device,
-                local_only=settings.deployment == "pilot",
+                local_only=settings.deployment == "pilot" or settings.reranker_model.startswith("/"),
+                backend=settings.model_backend,
             )
         rag = RAG(indexes, embedder, gateway, settings, reranker)
     return Services(
