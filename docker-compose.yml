@@ -182,7 +182,7 @@ services:
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
     ports:
-      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:${JAEGER_PORT:-16686}:16686"
 
   prometheus:
     image: prom/prometheus:v3.5.0

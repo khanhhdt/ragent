@@ -8,7 +8,7 @@ from sqlalchemy import select
 from ragent.agent.jobs import mark_workflow_failed, workflow
 from ragent.ingestion.documents import InvalidDocument
 from ragent.ingestion.jobs import delete_document, ingest, mark_ingest_failed
-from ragent.models import Job, utcnow
+from ragent.models import Job, utc_time, utcnow
 from ragent.observability import JOB_FAILURES, operation
 from ragent.rag.jobs import evaluate, mark_evaluation_failed
 
@@ -47,10 +47,15 @@ def process_one(services) -> bool:
         )
         if job is None:
             return False
+        queue_wait_ms = max(0.0, (utcnow() - utc_time(job.available_at)).total_seconds() * 1000)
         job.attempts += 1
         token = context.attach(propagate.extract(job.trace_context))
         try:
-            with db.begin_nested(), operation(f"job_{job.kind}"):
+            with db.begin_nested(), operation(f"job_{job.kind}") as span:
+                if job.kind == "ingest":
+                    span.set_attribute("job.target_id", job.target_id)
+                    span.set_attribute("job.attempt", job.attempts)
+                    span.set_attribute("job.queue_wait_ms", queue_wait_ms)
                 HANDLERS[job.kind](db, services, job)
             job.status = "succeeded"
         except Exception as error:

@@ -1,0 +1,9 @@
+services:
+  api:
+    environment:
+      ONEDNN_PRIMITIVE_CACHE_CAPACITY: "128"
+      MALLOC_ARENA_MAX: "2"
+  worker:
+    environment:
+      ONEDNN_PRIMITIVE_CACHE_CAPACITY: "128"
+      MALLOC_ARENA_MAX: "2"

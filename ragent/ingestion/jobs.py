@@ -14,7 +14,8 @@ def ingest(db, services, job: Job):
     if not doc or doc.deleted or version.status == "ready":
         return
     with operation("parse_document"):
-        content = services.storage.read(version.object_key)
+        with operation("read_document"):
+            content = services.storage.read(version.object_key)
         chunks = extract_chunks(content, version.filename, job.tenant_id, version.id, services.settings)
     # Parsing and OCR can take time. Lock only before publishing to Qdrant.
     doc = db.scalar(scope.with_for_update().execution_options(populate_existing=True))

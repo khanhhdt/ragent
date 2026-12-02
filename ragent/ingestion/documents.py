@@ -1,24 +1,27 @@
 import hashlib
 import io
 import re
-import subprocess
-import time
 import zipfile
+from collections import defaultdict
+from functools import lru_cache
 from pathlib import PurePath
 from uuid import NAMESPACE_URL, uuid5
 
-from docx import Document as WordDocument
-from docx.table import Table
+from lxml import etree, html
+from opentelemetry.trace import get_current_span
 from pypdf import PdfReader
-from pypdf.errors import PdfReadError
+from pypdf.errors import LimitReachedError, PdfReadError
 
 from ragent.config import Settings
 from ragent.indexes import Chunk
+from ragent.observability import operation
 
 FORMATS = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".txt": "text/plain",
+    ".html": "text/html",
+    ".htm": "text/html",
 }
 
 
@@ -48,14 +51,21 @@ def extract_chunks(
     extension = PurePath(filename).suffix.lower()
     try:
         if extension == ".pdf":
-            pages = pdf_pages(content, settings)
+            validate_pdf(content, settings.max_pages)
         elif extension == ".docx":
-            pages = [(None, docx_text(content, settings.max_upload_bytes))]
-        else:
+            validate_docx(content, settings.max_upload_bytes)
+        elif extension in {".html", ".htm"}:
+            content = prepare_html(content)
+            filename = PurePath(filename).with_suffix(".html").name
+        if extension == ".txt":
             pages = [(None, content.decode("utf-8-sig"))]
+        else:
+            pages = docling_pages(content, filename, settings) if content else []
     except InvalidDocument:
         raise
-    except (OSError, ValueError, KeyError, RuntimeError, EOFError, PdfReadError, zipfile.BadZipFile) as error:
+    except LimitReachedError as error:
+        raise InvalidDocument("pdf_parse_limit_exceeded") from error
+    except (ValueError, KeyError, EOFError, PdfReadError, zipfile.BadZipFile) as error:
         raise InvalidDocument("invalid_document") from error
 
     chunks = []
@@ -82,63 +92,121 @@ def split_text(text: str):
         start = end - 30
 
 
-def pdf_pages(content: bytes, settings: Settings):
+def validate_pdf(content: bytes, maximum_pages: int):
     reader = PdfReader(io.BytesIO(content))
     if reader.is_encrypted:
         raise InvalidDocument("encrypted_pdf")
-    if len(reader.pages) > settings.max_pages:
+    page_count = len(reader.pages)
+    if page_count > maximum_pages:
         raise InvalidDocument("too_many_pages")
-    pages = [(index, page.extract_text() or "") for index, page in enumerate(reader.pages, 1)]
-    missing = [index for index, text in pages if not text.strip()]
-    if not missing or not settings.ocr_enabled:
-        return pages
-
-    from pypdfium2 import PdfDocument
-
-    pdf = PdfDocument(content)
-    try:
-        deadline = time.monotonic() + 120
-        scanned = {}
-        for index in missing:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise InvalidDocument("ocr_budget_exceeded")
-            scanned[index] = ocr_page(pdf, index - 1, timeout=min(15, remaining))
-    finally:
-        pdf.close()
-    return [(index, scanned.get(index, text)) for index, text in pages]
+    if not page_count:
+        raise InvalidDocument("empty_document")
+    get_current_span().set_attribute("document.pdf_pages", page_count)
 
 
-def ocr_page(pdf, index: int, timeout: float) -> str:
-    page = pdf[index]
-    bitmap = None
-    try:
-        scale = min(2.5, 3500 / max(page.get_size()))
-        bitmap = page.render(scale=scale)
-        image = io.BytesIO()
-        bitmap.to_pil().save(image, format="PNG")
-        try:
-            result = subprocess.run(
-                ["tesseract", "stdin", "stdout", "-l", "vie+eng"],
-                input=image.getvalue(), capture_output=True, timeout=timeout, check=True,
-            )
-        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, FileNotFoundError) as error:
-            raise InvalidDocument("ocr_failed") from error
-        return result.stdout.decode("utf-8")
-    finally:
-        if bitmap:
-            bitmap.close()
-        page.close()
-
-
-def docx_text(content: bytes, maximum: int) -> str:
+def validate_docx(content: bytes, maximum: int):
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         if sum(member.file_size for member in archive.infolist()) > maximum * 4:
             raise InvalidDocument("expanded_document_too_large")
-    document = WordDocument(io.BytesIO(content))
-    blocks = (
-        "\n".join(" | ".join(cell.text for cell in row.cells) for row in block.rows)
-        if isinstance(block, Table) else block.text
-        for block in document.iter_inner_content()
+
+
+@lru_cache(maxsize=2)
+def docling_converter(ocr_enabled: bool):
+    from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
+    from docling.datamodel.backend_options import ThreadedDoclingParseBackendOptions
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import (
+        PdfPipelineOptions, TableFormerMode, TableStructureOptions, TesseractCliOcrOptions,
     )
-    return "\n".join(blocks)
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+
+    return DocumentConverter(
+        allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.HTML],
+        format_options={InputFormat.PDF: PdfFormatOption(
+            backend_options=ThreadedDoclingParseBackendOptions(parser_threads=2, max_concurrent_results=4),
+            pipeline_options=PdfPipelineOptions(
+                accelerator_options=AcceleratorOptions(device=AcceleratorDevice.CPU),
+                do_ocr=ocr_enabled,
+                ocr_options=TesseractCliOcrOptions(lang=["vie", "eng"]),
+                table_structure_options=TableStructureOptions(mode=TableFormerMode.FAST),
+                ocr_batch_size=2,
+                layout_batch_size=2,
+                table_batch_size=2,
+                queue_max_size=6,
+                document_timeout=600,
+            ),
+        )},
+    )
+
+
+def docling_pages(content: bytes, filename: str, settings: Settings):
+    from docling.datamodel.base_models import ConversionStatus, FailureCategory
+    from docling_core.types.doc import TableItem, TextItem
+    from docling_core.types.io import DocumentStream
+
+    is_pdf = PurePath(filename).suffix.lower() == ".pdf"
+    with operation("docling_convert") as span:
+        result = docling_converter(settings.ocr_enabled).convert(
+            DocumentStream(name=filename, stream=io.BytesIO(content)),
+            max_file_size=settings.max_upload_bytes, max_num_pages=settings.max_pages,
+            raises_on_error=False,
+        )
+        if result.status != ConversionStatus.SUCCESS:
+            if any(error.category == FailureCategory.TIMEOUT for error in result.errors):
+                raise InvalidDocument("docling_timeout")
+            if any(error.category == FailureCategory.INFERENCE_FAILURE for error in result.errors):
+                raise RuntimeError("Docling model inference failed")
+            raise InvalidDocument("invalid_document")
+        if timing := result.timings.get("ocr"):
+            span.set_attribute("document.docling_ocr_ms", sum(timing.times) * 1000)
+
+    sections = defaultdict(list)
+    for item, _ in result.document.iterate_items(traverse_pictures=True):
+        if isinstance(item, TextItem):
+            text = item.text
+        elif isinstance(item, TableItem):
+            text = "\n".join(" | ".join(cell.text for cell in row) for row in item.data.grid)
+        else:
+            continue
+        page = item.prov[0].page_no if is_pdf and item.prov else None
+        sections[page].append(text)
+    return [(page, "\n".join(parts)) for page, parts in sections.items()]
+
+
+def prepare_html(content: bytes) -> bytes:
+    try:
+        content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        encoding = None
+    else:
+        encoding = "utf-8"
+    parser = html.HTMLParser(encoding=encoding, no_network=True, remove_comments=True, remove_pis=True)
+    try:
+        document = html.document_fromstring(content, parser=parser)
+    except (etree.ParserError, etree.XMLSyntaxError) as error:
+        raise InvalidDocument("invalid_html") from error
+
+    body = document.body
+    if body is None or body.get("hidden") is not None:
+        return b""
+    main_sections = body.xpath(".//main[not(@hidden)]")
+    if len(main_sections) == 1:
+        body = main_sections[0]
+        # A saved page can retain a loading boundary and its streamed main content separately.
+        boundaries = body.xpath(".//template[starts-with(@id, 'B:')]/@id")
+        if len(boundaries) == 1 and not body.xpath(".//h1"):
+            segment_id = "S:" + boundaries[0][2:]
+            segments = document.xpath(".//div[@hidden and @id=$segment_id]", segment_id=segment_id)
+            if len(segments) == 1 and segments[0].xpath(".//h1"):
+                body = segments[0]
+    for element in body.xpath(".//script | .//style | .//template | .//noscript | .//svg | .//*[@hidden]"):
+        element.drop_tree()
+    if not body.text_content().strip():
+        return b""
+    # Keep words and identifiers contiguous when HTML applies inline formatting to only part of them.
+    etree.strip_tags(body, "b", "em", "i", "small", "span", "strong", "u")
+    body.tag = "div"
+    body.attrib.pop("hidden", None)
+    return b'<html><head><meta charset="utf-8"></head><body>' + html.tostring(
+        body, encoding="utf-8", with_tail=False,
+    ) + b"</body></html>"

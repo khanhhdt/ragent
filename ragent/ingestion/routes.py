@@ -132,7 +132,8 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         if not permitted_versions(db, member, [version.id]):
             raise HTTPException(404, "Version not found")
         filename = quote(version.filename, safe="")
-        return Response(content, media_type=version.media_type, headers={
+        media_type = "application/octet-stream" if version.media_type == "text/html" else version.media_type
+        return Response(content, media_type=media_type, headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
         })
 

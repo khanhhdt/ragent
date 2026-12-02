@@ -1,10 +1,12 @@
 import io
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from docx import Document as WordDocument
 from pypdf import PdfWriter
+from pypdf.errors import LimitReachedError
 from sqlalchemy import func, select
 
 from evaluation.run import retrieval_scores
@@ -194,7 +196,7 @@ def test_rejected_or_revoked_approval_cannot_create_order(env):
         assert db.scalar(select(func.count()).select_from(SandboxOrder)) == 0
 
 
-def test_parsing_docx_and_blank_pdf(env):
+def test_docling_preserves_text_and_table_rows_in_docx(env):
     docx = WordDocument()
     docx.add_paragraph("Chính sách mua hàng")
     table = docx.add_table(rows=1, cols=2)
@@ -205,12 +207,107 @@ def test_parsing_docx_and_blank_pdf(env):
     chunks = extract_chunks(output.getvalue(), "test.docx", "tenant", "test", env.services.settings)
     assert chunks[0].text == "Chính sách mua hàng Thời hạn | 48 giờ"
 
+
+def test_blank_pdf_has_no_searchable_chunks(env, monkeypatch):
+    from docling.datamodel.base_models import ConversionStatus
+    from docling_core.types.doc import DoclingDocument
+
+    result = SimpleNamespace(status=ConversionStatus.SUCCESS, document=DoclingDocument(name="blank"), timings={})
+    converter = SimpleNamespace(convert=lambda *_args, **_kwargs: result)
+    monkeypatch.setattr("ragent.ingestion.documents.docling_converter", lambda _enabled: converter)
     pdf = PdfWriter()
     pdf.add_blank_page(width=595, height=842)
     output = io.BytesIO()
     pdf.write(output)
     with pytest.raises(InvalidDocument, match="empty_document"):
         extract_chunks(output.getvalue(), "test.pdf", "tenant", "test", env.services.settings)
+
+
+def test_ingestion_does_not_publish_a_partially_converted_pdf(env, monkeypatch):
+    from docling.datamodel.base_models import ConversionStatus, FailureCategory
+
+    result = SimpleNamespace(
+        status=ConversionStatus.PARTIAL_SUCCESS,
+        errors=[SimpleNamespace(category=FailureCategory.TIMEOUT)],
+    )
+    converter = SimpleNamespace(convert=lambda *_args, **_kwargs: result)
+    monkeypatch.setattr("ragent.ingestion.documents.docling_converter", lambda _enabled: converter)
+    pdf = PdfWriter()
+    pdf.add_blank_page(width=595, height=842)
+    output = io.BytesIO()
+    pdf.write(output)
+
+    headers = env.auth("alice")
+    upload = env.client.post(
+        "/v1/documents", headers=headers, files={"file": ("partial.pdf", output.getvalue(), "application/pdf")},
+    ).raise_for_status().json()
+    assert env.process()
+    status = env.client.get(f"/v1/documents/{upload['id']}/status", headers=headers).raise_for_status().json()
+    assert (status["status"], status["error"], status["active_version_id"]) == ("failed", "docling_timeout", None)
+
+
+def test_pdf_parse_limit_is_a_terminal_document_error(env, monkeypatch):
+    def limited_pdf(_source):
+        raise LimitReachedError("Reached maximum number of tokens per stream.")
+
+    monkeypatch.setattr("ragent.ingestion.documents.PdfReader", limited_pdf)
+    uploaded = env.client.post(
+        "/v1/documents", headers=env.auth("alice"),
+        files={"file": ("limited.pdf", b"%PDF-1.7\n", "application/pdf")},
+    ).raise_for_status().json()
+    assert env.process()
+    status = env.client.get(
+        f"/v1/documents/{uploaded['id']}/status", headers=env.auth("alice"),
+    ).raise_for_status().json()
+    assert (status["status"], status["error"]) == ("failed", "pdf_parse_limit_exceeded")
+    with env.db() as db:
+        job = db.scalar(select(Job).where(Job.target_id == uploaded["version_id"]))
+        assert (job.attempts, job.status) == (1, "failed")
+
+
+def test_html_upload_indexes_body_text_and_downloads_original(env):
+    original = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<html><head><title>Browser title</title></head><body>"
+        "<nav>Navigation</nav><div hidden><main>"
+        "<h1>Chính sách bảo hành</h1><p>Thiết bị <strong>ZX</strong>-204.</p>"
+        "<script>scriptPayload()</script><style>stylePayload</style><p hidden>Hidden text</p>"
+        "<table><tr><th>Thời hạn</th><td>48 tháng</td></tr></table></main></div></body></html>"
+    ).encode()
+    headers = env.auth("alice")
+    uploaded = env.client.post(
+        "/v1/documents", headers=headers, files={"file": ("warranty.HTM", original, "text/html")},
+    ).raise_for_status().json()
+    assert env.process()
+    path = f"/v1/documents/{uploaded['id']}"
+    status = env.client.get(f"{path}/status", headers=headers).raise_for_status().json()
+    assert status["status"] == "ready"
+    hits = env.client.post(
+        "/v1/search", headers=headers, json={"query": "bảo hành ZX-204"},
+    ).raise_for_status().json()
+    assert hits[0]["text"] == "Chính sách bảo hành Thiết bị ZX-204. Thời hạn | 48 tháng"
+    response = env.client.get(f"{path}/versions/{uploaded['version_id']}/content", headers=headers)
+    assert response.raise_for_status().content == original
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert response.headers["content-disposition"].startswith("attachment;")
+
+
+def test_html_with_only_script_has_no_searchable_text(env):
+    with pytest.raises(InvalidDocument, match="empty_document"):
+        extract_chunks(
+            b"<html><body><script>scriptPayload()</script></body></html>",
+            "empty.html", "tenant", "test", env.services.settings,
+        )
+
+
+def test_saved_html_extracts_streamed_main_content_from_its_loading_boundary(env):
+    markup = (
+        b"<body><main><template id='B:1'></template><p>Loading...</p></main>"
+        b"<div hidden id='S:0'><h1>Unrelated header</h1></div>"
+        b"<div hidden id='S:1'><h1>Warranty guide</h1><p>Coverage lasts 48 months.</p></div></body>"
+    )
+    chunks = extract_chunks(markup, "saved.html", "tenant", "test", env.services.settings)
+    assert [chunk.text for chunk in chunks] == ["Warranty guide Coverage lasts 48 months."]
 
 
 def test_retrieval_scores_use_unique_documents():

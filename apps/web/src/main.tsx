@@ -25,6 +25,7 @@ type Run = {
 };
 type Evaluation = { id: string; status: string; result?: object };
 type Tab = "ask" | "docs" | "agent" | "approval" | "eval";
+const documentExtensions = ".pdf,.docx,.txt,.html,.htm";
 const nav: { id: Tab; label: string; icon: typeof Search }[] = [
   { id: "ask", label: "Hỏi đáp & tìm kiếm", icon: MessageSquare },
   { id: "docs", label: "Tài liệu", icon: BookOpen },
@@ -163,9 +164,9 @@ function Documents() {
   }
   return <div className="stack">
     <div className="card upload-bar">
-      <div><h2>Thư viện tài liệu</h2><p>PDF, DOCX, TXT · tối đa 20 MB</p></div>
+      <div><h2>Thư viện tài liệu</h2><p>PDF, DOCX, TXT, HTML · tối đa 20 MB</p></div>
       <label className="primary file-button"><Upload size={17} /> Tải tài liệu
-        <input type="file" accept=".pdf,.docx,.txt" disabled={busy} onChange={e => {
+        <input type="file" accept={documentExtensions} disabled={busy} onChange={e => {
           const file = e.target.files?.[0];
           if (file) void work(() => upload(file, "/v1/documents"));
           e.target.value = "";
@@ -185,7 +186,7 @@ function Documents() {
                 `/v1/documents/${doc.id}/versions/${doc.active_version_id}/content`, doc.title, null))}>Mở <ArrowUpRight size={15} /></button>}
               {doc.can_manage && <>
                 <label className="secondary file-button">Phiên bản mới
-                  <input type="file" accept=".pdf,.docx,.txt" disabled={busy} onChange={e => {
+                  <input type="file" accept={documentExtensions} disabled={busy} onChange={e => {
                     const file = e.target.files?.[0];
                     if (file) void work(() => upload(file, `/v1/documents/${doc.id}/versions`));
                     e.target.value = "";

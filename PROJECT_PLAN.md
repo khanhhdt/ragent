@@ -32,7 +32,7 @@ Lõi chung cung cấp xác thực, phân quyền, truy xuất, thực thi workfl
 
 ### 4.1. Document Ingestion
 
-- Tiếp nhận PDF, DOCX, TXT; OCR cho tài liệu scan khi cần.
+- Tiếp nhận PDF, DOCX, TXT và HTML; OCR cho tài liệu PDF scan khi cần.
 - Đồng bộ qua connector nguồn với ID và phiên bản tài liệu ổn định. Tiếp nhận cả thay đổi nội dung, thay đổi quyền và sự kiện xóa.
 - Trích xuất nội dung, metadata, số trang và cấu trúc tài liệu.
 - Chunking, embedding, indexing bất đồng bộ.
@@ -138,7 +138,7 @@ Mô-đun có thể được tách thành dịch vụ riêng khi đo được nhu
 | Queue | PostgreSQL | Dùng hàng đợi hiện có và đo tải trước khi tách |
 | Object storage | Kho tương thích S3, SeaweedFS mặc định | Lưu tài liệu gốc trong phạm vi triển khai |
 | LLM | OpenAI API tương thích nội bộ, vLLM khi cấu hình GPU phù hợp | Chuẩn hóa hợp đồng gọi model và tách cấu hình theo môi trường |
-| Observability | OpenTelemetry, Prometheus, Grafana | Tracing và metrics |
+| Observability | OpenTelemetry, Jaeger, Prometheus, Grafana | Tracing và metrics |
 | Deployment | Docker Compose, GitHub Actions; Kubernetes ở giai đoạn mở rộng | Giảm độ phức tạp ban đầu |
 | Testing | pytest, k6 | Unit, integration, load test |
 

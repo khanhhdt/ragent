@@ -14,18 +14,31 @@ RUN apt-get update \
     && install -o app -g app /dev/null /home/app/model-cache/.initialized
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
+ENV PATH="/app/.venv/bin:$PATH"
+RUN if [ "$INSTALL_MODELS" = 1 ]; then set -- --extra models; else set --; fi \
+    && uv sync --locked --no-cache --no-dev --no-install-project "$@"
+RUN if [ "$INSTALL_OPENVINO" = 1 ]; then \
+      uv pip install --no-cache openvino==2026.5.0; \
+    fi
+ENV DOCLING_ARTIFACTS_PATH=/opt/docling-models DOCLING_DEBUG_PROFILE_PIPELINE_TIMINGS=true
+RUN HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_XET=1 python - <<'PY'
+import os
+from pathlib import Path
+
+from huggingface_hub import snapshot_download
+
+root = Path(os.environ["DOCLING_ARTIFACTS_PATH"])
+repos = (
+    ("docling-project/docling-layout-heron", "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8",
+     ["config.json", "preprocessor_config.json", "model.safetensors"]),
+    ("docling-project/docling-models", "v2.3.0", ["model_artifacts/tableformer/fast/*"]),
+)
+for repo, revision, files in repos:
+    snapshot_download(repo, revision=revision, allow_patterns=files, local_dir=root / repo.replace("/", "--"))
+PY
 COPY ragent ./ragent
 COPY evaluation ./evaluation
-RUN uv export --locked --no-dev --no-hashes --no-emit-project --format requirements-txt -o /tmp/requirements.txt \
-    && pip install --no-cache-dir -r /tmp/requirements.txt \
-    && pip install --no-cache-dir --no-deps . \
-    && if [ "$INSTALL_MODELS" = 1 ]; then \
-         pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
-         && pip install --no-cache-dir '.[models]'; \
-       fi
-RUN if [ "$INSTALL_OPENVINO" = 1 ]; then \
-      pip install --no-cache-dir openvino==2026.5.0; \
-    fi
+RUN uv pip install --no-deps --no-cache .
 COPY alembic.ini ./
 COPY migrations ./migrations
 USER app
