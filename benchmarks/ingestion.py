@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import statistics
 import sys
 import time
@@ -21,26 +22,43 @@ from ragent.config import Settings
 from ragent.ingestion.documents import FORMATS
 
 
-def load_cases(root: Path):
+READY_CSV = Path("bizdocbench-docling/bizdocbench-only/KET-QUA-TUNG-TEP.csv")
+READY_FILE_COUNT = 46
+
+
+def load_cases(root: Path, *, include_ocr_samples: bool = False, ready_only: bool = False):
+    corpus = root / "bizdocbench"
     manifest = {
-        item["id"]: item for item in json.loads((root / "bizdocbench/documents.json").read_text())
+        item["id"]: item for item in json.loads((corpus / "documents.json").read_text())
     }
-    prior = root / "bizdocbench-ingestion/KET-QUA-TUNG-TEP.csv"
+    prior = root / (READY_CSV if ready_only else Path("bizdocbench-ingestion/KET-QUA-TUNG-TEP.csv"))
     with prior.open(encoding="utf-8-sig", newline="") as source:
-        for row in csv.DictReader(source):
-            item = manifest.get(row["id"])
-            if item is None and row["id"].startswith("bhl-"):
-                path = root / "bizdocbench-ingestion/ocr" / row["filename"]
-                owner = "bob"
-            else:
-                corpus = root / "bizdocbench"
-                path = corpus / item["path"] if item["path"] else next(
-                    (corpus / "documents").rglob(row["filename"]),
-                )
-                owner = "alice"
-            if not path.is_file() or path.name != row["filename"] or path.stat().st_size != int(row["bytes"]):
-                raise ValueError(f"Fixture differs from the original run: {row['id']} ({path})")
-            yield row, path, owner
+        rows = list(csv.DictReader(source))
+    if ready_only and (
+        len(rows) != READY_FILE_COUNT or len({row["id"] for row in rows}) != READY_FILE_COUNT
+        or any(row["status"] != "ready" or not row["sha256"] for row in rows)
+    ):
+        raise ValueError(f"Expected {READY_FILE_COUNT} distinct ready fixtures in {prior}")
+    for row in rows:
+        item = manifest.get(row["id"])
+        if not ready_only and item is None and row["id"].startswith("bhl-"):
+            if not include_ocr_samples:
+                continue
+            path = root / "bizdocbench-ingestion/ocr" / row["filename"]
+            owner = "bob"
+        elif ready_only and row["id"] == "finance_020":
+            path = corpus / "documents/finance" / row["filename"]
+            owner = "alice"
+        elif item is not None:
+            path = corpus / item["path"] if item["path"] else next(
+                (corpus / "documents").rglob(row["filename"]),
+            )
+            owner = "alice"
+        else:
+            raise ValueError(f"Unknown fixture: {row['id']}")
+        if not path.is_file() or path.name != row["filename"] or path.stat().st_size != int(row["bytes"]):
+            raise ValueError(f"Fixture differs from the original run: {row['id']} ({path})")
+        yield row, path, owner
 
 
 def state_log(path):
@@ -103,7 +121,9 @@ def trace_details(client, version):
                 if "document.pdf_pages_needing_ocr" in tags:
                     pages["pdf_pages_needing_ocr"] = tags["document.pdf_pages_needing_ocr"]
     if "parse_document" in totals:
-        totals["parse_and_ocr"] = max(0.0, totals["parse_document"] - totals.get("read_document", 0.0))
+        totals["parse_and_ocr"] = max(
+            0.0, totals["parse_document"] - totals.get("read_document", 0.0) - totals.get("docling_chunk", 0.0),
+        )
         if "docling_convert" not in totals:
             totals["parse_only"] = max(0.0, totals["parse_and_ocr"] - totals.get("ocr_document", 0.0))
     return {
@@ -135,10 +155,13 @@ def main():
     parser.add_argument("--collection", required=True)
     parser.add_argument("--concurrency", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=2400)
+    parser.add_argument("--ready-only", action="store_true", help="Replay the 46 previously ready Docling fixtures")
     parser.add_argument("--only", nargs="+", help="Optional list of fixture IDs to replay")
     args = parser.parse_args()
+    model_threads = os.environ.get("OMP_NUM_THREADS")
 
-    cases = list(load_cases(args.data))
+    include_ocr_samples = any(case_id.startswith("bhl-") for case_id in args.only or ())
+    cases = list(load_cases(args.data, include_ocr_samples=include_ocr_samples, ready_only=args.ready_only))
     if args.only:
         cases = [case for case in cases if case[0]["id"] in args.only]
         if len(cases) != len(set(args.only)):
@@ -149,11 +172,14 @@ def main():
     corpus_config = {
         "ids": [case[0]["id"] for case in cases], "concurrency": args.concurrency, "collection": args.collection,
     }
+    if args.ready_only:
+        corpus_config["source"] = READY_CSV.as_posix()
     config_file = args.out / "workload.json"
     if config_file.exists() and json.loads(config_file.read_text()) != corpus_config:
         parser.error("Use a new --out directory for a different workload")
     config_file.write_text(json.dumps(corpus_config, indent=2))
-    label_path = args.data / "bge-retrieval/benchmark-qa.json"
+    label_file = "benchmark-qa-ready.json" if args.ready_only else "benchmark-qa.json"
+    label_path = args.data / "bge-retrieval" / label_file
     evidence = defaultdict(list)
     if label_path.is_file():
         for qa in json.loads(label_path.read_text()):
@@ -226,11 +252,14 @@ def main():
             else:
                 with path.open("rb") as content:
                     digest = hashlib.file_digest(content, "sha256").hexdigest()
+                    if args.ready_only and digest != original["sha256"]:
+                        raise ValueError(f"Fixture hash differs from the ready export: {original['id']}")
                     content.seek(0)
                     item = {
                         "id": original["id"], "filename": filename, "format": original["format"], "owner": owner,
                         "bytes": path.stat().st_size, "sha256": digest, "started_at": time.time(),
-                        "prior_outcome": original["outcome"], "prior_error": original["error"],
+                        "model_threads": model_threads,
+                        "prior_outcome": original["outcome"], "prior_error": original.get("error", ""),
                     }
                     record(item)
                     response = api.post("/v1/documents", files={"file": (filename, content)}, timeout=90)
@@ -361,7 +390,10 @@ def main():
         "eligible": {"files": len(eligible), "searchable": sum(row["outcome"] == "searchable" for row in eligible)},
         "stack": {
             "embedder": settings.embedder, "backend": settings.model_backend, "device": settings.model_device,
-            "model_revision": settings.model_revision, "reranker_enabled": settings.enable_reranker,
+            "model_path": settings.embedding_model_path, "model_revision": settings.model_revision,
+            "model_threads": model_threads, "reranker_enabled": settings.enable_reranker,
+            "reranker_model": settings.reranker_model, "reranker_revision": settings.reranker_revision,
+            "ocr_enabled": settings.ocr_enabled, "max_acl_versions": settings.max_acl_versions,
             "max_upload_bytes": settings.max_upload_bytes, "max_pages": settings.max_pages,
         },
         "acl_checks": sum(bool(row.get("acl_verified")) for row in results),
@@ -380,7 +412,7 @@ def main():
                         row["stage_ms"][stage] for row in rows
                         if row["outcome"] == "searchable" and stage in row.get("stage_ms", {})
                     ]) for stage in ("read_document", "parse_and_ocr", "parse_only", "ocr_document",
-                                      "docling_convert", "docling_ocr", "embed_document", "index_document")
+                                      "docling_convert", "docling_ocr", "docling_chunk", "embed_document", "index_document")
                 },
             } for name, rows in sorted(by_kind.items())
         },
@@ -388,6 +420,13 @@ def main():
     }
     for metric in ("ready_ms", "searchable_ms", "queue_ms"):
         report[metric] = distribution([row[metric] for row in results if row.get(metric) is not None])
+    searchable_by_threads = defaultdict(list)
+    for row in results:
+        if row.get("searchable_ms") is not None:
+            searchable_by_threads[row.get("model_threads") or "unrecorded"].append(row["searchable_ms"])
+    report["searchable_ms_by_model_threads"] = {
+        threads: distribution(times) for threads, times in sorted(searchable_by_threads.items())
+    }
     (args.out / "BAO-CAO.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
 
 

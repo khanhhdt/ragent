@@ -1,10 +1,10 @@
 import hashlib
 import io
+import os
 import re
 import zipfile
-from collections import defaultdict
 from functools import lru_cache
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from uuid import NAMESPACE_URL, uuid5
 
 from lxml import etree, html
@@ -21,8 +21,9 @@ FORMATS = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".txt": "text/plain",
     ".html": "text/html",
-    ".htm": "text/html",
 }
+CHUNK_MAX_TOKENS = 256
+BGE_TOKENIZER_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 
 
 class InvalidDocument(ValueError):
@@ -38,7 +39,7 @@ def upload_metadata(filename: str, content: bytes, maximum: int) -> tuple[str, s
         raise InvalidDocument("unsupported_format")
     if not content or len(content) > maximum:
         raise InvalidDocument("invalid_size")
-    if extension == ".pdf" and not content.startswith(b"%PDF-"):
+    if extension == ".pdf" and not content[:1024].lstrip().startswith(b"%PDF-"):
         raise InvalidDocument("invalid_pdf")
     if extension == ".docx" and not content.startswith(b"PK\x03\x04"):
         raise InvalidDocument("invalid_docx")
@@ -46,21 +47,10 @@ def upload_metadata(filename: str, content: bytes, maximum: int) -> tuple[str, s
 
 
 def extract_chunks(
-    content: bytes, filename: str, tenant_id: str, version_id: str, settings: Settings
+    content: bytes, filename: str, tenant_id: str, version_id: str, settings: Settings,
 ) -> list[Chunk]:
-    extension = PurePath(filename).suffix.lower()
     try:
-        if extension == ".pdf":
-            validate_pdf(content, settings.max_pages)
-        elif extension == ".docx":
-            validate_docx(content, settings.max_upload_bytes)
-        elif extension in {".html", ".htm"}:
-            content = prepare_html(content)
-            filename = PurePath(filename).with_suffix(".html").name
-        if extension == ".txt":
-            pages = [(None, content.decode("utf-8-sig"))]
-        else:
-            pages = docling_pages(content, filename, settings) if content else []
+        document = document_for_chunking(content, filename, settings)
     except InvalidDocument:
         raise
     except LimitReachedError as error:
@@ -68,28 +58,60 @@ def extract_chunks(
     except (ValueError, KeyError, EOFError, PdfReadError, zipfile.BadZipFile) as error:
         raise InvalidDocument("invalid_document") from error
 
-    chunks = []
-    for page, text in pages:
-        for part in split_text(text):
+    if document is None:
+        raise InvalidDocument("empty_document")
+    is_pdf = PurePath(filename).suffix.lower() == ".pdf"
+    with operation("docling_chunk"):
+        chunker = docling_chunker(settings.embedding_model_path)
+        chunks = []
+        for chunk in chunker.chunk(dl_doc=document):
+            if not (text := " ".join(chunker.contextualize(chunk=chunk).split())):
+                continue
+            # The index stores one page number, so keep the first source page of a PDF chunk.
+            page = next((prov.page_no for item in chunk.meta.doc_items for prov in item.prov), None) if is_pdf else None
             chunk_id = str(uuid5(NAMESPACE_URL, f"ragent:{version_id}:{len(chunks)}"))
-            chunks.append(Chunk(chunk_id, tenant_id, version_id, part, page))
+            chunks.append(Chunk(chunk_id, tenant_id, version_id, text, page))
     if not chunks:
         raise InvalidDocument("empty_document")
     return chunks
 
 
-def split_text(text: str):
-    words = text.split()
-    start = 0
-    while start < len(words):
-        end = min(start + 210, len(words))
-        # Bound unusually long OCR tokens as well as the number of words.
-        sentence = " ".join(word[:300] for word in words[start:end])
-        for offset in range(0, len(sentence), 1100):
-            yield sentence[offset:offset + 1100]
-        if end == len(words):
-            break
-        start = end - 30
+def document_for_chunking(content: bytes, filename: str, settings: Settings):
+    extension = PurePath(filename).suffix.lower()
+    if extension == ".pdf":
+        validate_pdf(content, settings.max_pages)
+    elif extension == ".docx":
+        validate_docx(content, settings.max_upload_bytes)
+    elif extension in {".html", ".htm"}:
+        # Preserve parsing for .htm versions accepted before upload support was removed.
+        content = prepare_html(content)
+        filename = PurePath(filename).with_suffix(".html").name
+    elif extension == ".txt":
+        from docling_core.types.doc import DocItemLabel, DoclingDocument
+
+        document = DoclingDocument(name=filename)
+        for paragraph in re.split(r"\n\s*\n", content.decode("utf-8-sig")):
+            if paragraph.strip():
+                document.add_text(label=DocItemLabel.PARAGRAPH, text=paragraph.strip())
+        return document
+    return convert_document(content, filename, settings) if content else None
+
+
+@lru_cache(maxsize=2)
+def docling_chunker(embedding_model_path: str | None):
+    from docling.chunking import HybridChunker
+    from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
+
+    if embedding_model_path:
+        tokenizer = HuggingFaceTokenizer.from_pretrained(
+            Path(embedding_model_path), max_tokens=CHUNK_MAX_TOKENS, local_files_only=True,
+        )
+    else:
+        tokenizer = HuggingFaceTokenizer.from_pretrained(
+            "BAAI/bge-m3", max_tokens=CHUNK_MAX_TOKENS, revision=BGE_TOKENIZER_REVISION,
+            artifacts_path=os.environ.get("DOCLING_ARTIFACTS_PATH"),
+        )
+    return HybridChunker(tokenizer=tokenizer, always_emit_headings=True)
 
 
 def validate_pdf(content: bytes, maximum_pages: int):
@@ -123,28 +145,26 @@ def docling_converter(ocr_enabled: bool):
     return DocumentConverter(
         allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.HTML],
         format_options={InputFormat.PDF: PdfFormatOption(
-            backend_options=ThreadedDoclingParseBackendOptions(parser_threads=2, max_concurrent_results=4),
+            backend_options=ThreadedDoclingParseBackendOptions(parser_threads=2, max_concurrent_results=2),
             pipeline_options=PdfPipelineOptions(
                 accelerator_options=AcceleratorOptions(device=AcceleratorDevice.CPU),
                 do_ocr=ocr_enabled,
                 ocr_options=TesseractCliOcrOptions(lang=["vie", "eng"]),
                 table_structure_options=TableStructureOptions(mode=TableFormerMode.FAST),
-                ocr_batch_size=2,
-                layout_batch_size=2,
-                table_batch_size=2,
-                queue_max_size=6,
+                ocr_batch_size=1,
+                layout_batch_size=1,
+                table_batch_size=1,
+                queue_max_size=3,
                 document_timeout=600,
             ),
         )},
     )
 
 
-def docling_pages(content: bytes, filename: str, settings: Settings):
+def convert_document(content: bytes, filename: str, settings: Settings):
     from docling.datamodel.base_models import ConversionStatus, FailureCategory
-    from docling_core.types.doc import TableItem, TextItem
     from docling_core.types.io import DocumentStream
 
-    is_pdf = PurePath(filename).suffix.lower() == ".pdf"
     with operation("docling_convert") as span:
         result = docling_converter(settings.ocr_enabled).convert(
             DocumentStream(name=filename, stream=io.BytesIO(content)),
@@ -160,20 +180,10 @@ def docling_pages(content: bytes, filename: str, settings: Settings):
         if timing := result.timings.get("ocr"):
             span.set_attribute("document.docling_ocr_ms", sum(timing.times) * 1000)
 
-    sections = defaultdict(list)
-    for item, _ in result.document.iterate_items(traverse_pictures=True):
-        if isinstance(item, TextItem):
-            text = item.text
-        elif isinstance(item, TableItem):
-            text = "\n".join(" | ".join(cell.text for cell in row) for row in item.data.grid)
-        else:
-            continue
-        page = item.prov[0].page_no if is_pdf and item.prov else None
-        sections[page].append(text)
-    return [(page, "\n".join(parts)) for page, parts in sections.items()]
+    return result.document
 
 
-def prepare_html(content: bytes) -> bytes:
+def clean_html_body(content: bytes):
     try:
         content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -188,7 +198,7 @@ def prepare_html(content: bytes) -> bytes:
 
     body = document.body
     if body is None or body.get("hidden") is not None:
-        return b""
+        return None
     main_sections = body.xpath(".//main[not(@hidden)]")
     if len(main_sections) == 1:
         body = main_sections[0]
@@ -201,7 +211,12 @@ def prepare_html(content: bytes) -> bytes:
                 body = segments[0]
     for element in body.xpath(".//script | .//style | .//template | .//noscript | .//svg | .//*[@hidden]"):
         element.drop_tree()
-    if not body.text_content().strip():
+    return body
+
+
+def prepare_html(content: bytes) -> bytes:
+    body = clean_html_body(content)
+    if body is None or not body.text_content().strip():
         return b""
     # Keep words and identifiers contiguous when HTML applies inline formatting to only part of them.
     etree.strip_tags(body, "b", "em", "i", "small", "span", "strong", "u")

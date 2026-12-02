@@ -1,0 +1,27 @@
+services:
+  worker:
+    environment:
+      MALLOC_ARENA_MAX: "1"
+      MALLOC_TRIM_THRESHOLD_: "131072"
+    mem_limit: 6g
+    memswap_limit: 6g
+  api:
+    mem_limit: 3g
+    memswap_limit: 3g
+  keycloak:
+    environment:
+      JAVA_OPTS_KC_HEAP: "-Xms128m -Xmx384m"
+    mem_limit: 1024m
+    memswap_limit: 1024m
+  postgres:
+    mem_limit: 512m
+    memswap_limit: 512m
+  qdrant:
+    mem_limit: 768m
+    memswap_limit: 768m
+  seaweed:
+    mem_limit: 512m
+    memswap_limit: 512m
+  jaeger:
+    mem_limit: 384m
+    memswap_limit: 384m

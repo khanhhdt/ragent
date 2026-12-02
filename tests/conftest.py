@@ -60,9 +60,10 @@ def ignore_local_deployment_settings(monkeypatch):
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, tokenizer_path):
     settings = Settings(
         database_url=f"sqlite:///{tmp_path / 'app.db'}", embedder="fake", ocr_enabled=False,
+        embedding_model_path=tokenizer_path,
         eval_dataset_dir="evaluation", llm_mode="fake", chat_limit_per_minute=100,
     )
     store = sessions(settings.database_url)
@@ -103,3 +104,17 @@ def env(tmp_path, monkeypatch):
             auth=header, process=lambda: process_one(services),
         )
     services.rag.threads.shutdown()
+
+
+@pytest.fixture(scope="session")
+def tokenizer_path(tmp_path_factory):
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    tokenizer = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    path = tmp_path_factory.mktemp("chunk-tokenizer")
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(path)
+    return str(path)

@@ -25,7 +25,7 @@ type Run = {
 };
 type Evaluation = { id: string; status: string; result?: object };
 type Tab = "ask" | "docs" | "agent" | "approval" | "eval";
-const documentExtensions = ".pdf,.docx,.txt,.html,.htm";
+const documentExtensions = ".pdf,.docx,.txt,.html";
 const nav: { id: Tab; label: string; icon: typeof Search }[] = [
   { id: "ask", label: "Hỏi đáp & tìm kiếm", icon: MessageSquare },
   { id: "docs", label: "Tài liệu", icon: BookOpen },

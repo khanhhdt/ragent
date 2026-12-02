@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 
 from evaluation.run import retrieval_scores
 from ragent.bootstrap import demo_id
-from ragent.ingestion.documents import InvalidDocument, extract_chunks
+from ragent.ingestion.documents import CHUNK_MAX_TOKENS, InvalidDocument, docling_chunker, extract_chunks
 from ragent.gateway import Claim, Grounding
 from ragent.models import AgentRun, DocumentVersion, Job, Member, SandboxOrder, utcnow
 
@@ -205,7 +205,20 @@ def test_docling_preserves_text_and_table_rows_in_docx(env):
     output = io.BytesIO()
     docx.save(output)
     chunks = extract_chunks(output.getvalue(), "test.docx", "tenant", "test", env.services.settings)
-    assert chunks[0].text == "Chính sách mua hàng Thời hạn | 48 giờ"
+    assert any("Chính sách mua hàng" in chunk.text for chunk in chunks)
+    assert any("Thời hạn" in chunk.text and "48 giờ" in chunk.text for chunk in chunks)
+
+
+def test_docling_hybrid_chunking_preserves_heading_and_token_budget(env):
+    paragraph = " ".join(["coverage"] * 700 + ["expires"])
+    markup = f"<h1>Warranty guide</h1><p>{paragraph}</p>".encode()
+    settings = env.services.settings
+    chunks = extract_chunks(markup, "warranty.html", "tenant", "test", settings)
+    tokenizer = docling_chunker(settings.embedding_model_path).tokenizer
+    body_chunks = [chunk.text for chunk in chunks if "coverage" in chunk.text]
+    assert len(body_chunks) >= 3
+    assert any("expires" in chunk for chunk in body_chunks)
+    assert all("Warranty guide" in chunk and tokenizer.count_tokens(chunk) <= CHUNK_MAX_TOKENS for chunk in body_chunks)
 
 
 def test_blank_pdf_has_no_searchable_chunks(env, monkeypatch):
@@ -246,6 +259,15 @@ def test_ingestion_does_not_publish_a_partially_converted_pdf(env, monkeypatch):
     assert (status["status"], status["error"], status["active_version_id"]) == ("failed", "docling_timeout", None)
 
 
+@pytest.mark.parametrize(("prefix", "expected_status"), [(b"\n", 202), (b"not a PDF\n", 422)])
+def test_pdf_upload_allows_only_whitespace_before_the_header(env, prefix, expected_status):
+    response = env.client.post(
+        "/v1/documents", headers=env.auth("alice"),
+        files={"file": ("guide.pdf", prefix + b"%PDF-1.5\n", "application/pdf")},
+    )
+    assert response.status_code == expected_status
+
+
 def test_pdf_parse_limit_is_a_terminal_document_error(env, monkeypatch):
     def limited_pdf(_source):
         raise LimitReachedError("Reached maximum number of tokens per stream.")
@@ -265,6 +287,14 @@ def test_pdf_parse_limit_is_a_terminal_document_error(env, monkeypatch):
         assert (job.attempts, job.status) == (1, "failed")
 
 
+def test_htm_upload_is_rejected(env):
+    response = env.client.post(
+        "/v1/documents", headers=env.auth("alice"),
+        files={"file": ("warranty.HTM", b"<p>Warranty</p>", "text/html")},
+    )
+    assert (response.status_code, response.json()["detail"]) == (422, "unsupported_format")
+
+
 def test_html_upload_indexes_body_text_and_downloads_original(env):
     original = (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -276,7 +306,7 @@ def test_html_upload_indexes_body_text_and_downloads_original(env):
     ).encode()
     headers = env.auth("alice")
     uploaded = env.client.post(
-        "/v1/documents", headers=headers, files={"file": ("warranty.HTM", original, "text/html")},
+        "/v1/documents", headers=headers, files={"file": ("warranty.HTML", original, "text/html")},
     ).raise_for_status().json()
     assert env.process()
     path = f"/v1/documents/{uploaded['id']}"
@@ -285,7 +315,10 @@ def test_html_upload_indexes_body_text_and_downloads_original(env):
     hits = env.client.post(
         "/v1/search", headers=headers, json={"query": "bảo hành ZX-204"},
     ).raise_for_status().json()
-    assert hits[0]["text"] == "Chính sách bảo hành Thiết bị ZX-204. Thời hạn | 48 tháng"
+    texts = [hit["text"] for hit in hits]
+    assert any("Chính sách bảo hành" in text and "Thiết bị ZX-204." in text for text in texts)
+    assert any("Thời hạn" in text and "48 tháng" in text for text in texts)
+    assert all(hidden not in text for text in texts for hidden in ("Navigation", "scriptPayload", "stylePayload", "Hidden text"))
     response = env.client.get(f"{path}/versions/{uploaded['version_id']}/content", headers=headers)
     assert response.raise_for_status().content == original
     assert response.headers["content-type"] == "application/octet-stream"
@@ -300,13 +333,14 @@ def test_html_with_only_script_has_no_searchable_text(env):
         )
 
 
-def test_saved_html_extracts_streamed_main_content_from_its_loading_boundary(env):
+@pytest.mark.parametrize("filename", ["saved.html", "saved.htm"])
+def test_saved_html_extracts_streamed_main_content_from_its_loading_boundary(env, filename):
     markup = (
         b"<body><main><template id='B:1'></template><p>Loading...</p></main>"
         b"<div hidden id='S:0'><h1>Unrelated header</h1></div>"
         b"<div hidden id='S:1'><h1>Warranty guide</h1><p>Coverage lasts 48 months.</p></div></body>"
     )
-    chunks = extract_chunks(markup, "saved.html", "tenant", "test", env.services.settings)
+    chunks = extract_chunks(markup, filename, "tenant", "test", env.services.settings)
     assert [chunk.text for chunk in chunks] == ["Warranty guide Coverage lasts 48 months."]
 
 

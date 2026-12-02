@@ -133,10 +133,10 @@ Mô-đun có thể được tách thành dịch vụ riêng khi đo được nhu
 | RAG | LangChain | Kiểm soát retrieval và evaluation |
 | Agent | LangGraph | Stateful workflow, checkpoint |
 | Vector search | Qdrant | Metadata filtering, Hybrid search (dense + BM25), triển khai thuận tiện |
-| Embedding / reranker | BGE (bge-m3 / bge-reranker-v2-m3) | Benchmark trên dữ liệu tiếng Việt và tiếng Anh |
+| Embedding / Reranker | BGE (bge-m3 / bge-reranker-v2-m3) | Benchmark trên dữ liệu tiếng Việt và tiếng Anh |
 | Database | PostgreSQL | Metadata, ACL, workflow state |
 | Queue | PostgreSQL | Dùng hàng đợi hiện có và đo tải trước khi tách |
-| Object storage | Kho tương thích S3, SeaweedFS mặc định | Lưu tài liệu gốc trong phạm vi triển khai |
+| Object storage | SeaweedFS tương thích S3 | Lưu tài liệu gốc trong phạm vi triển khai |
 | LLM | OpenAI API tương thích nội bộ, vLLM khi cấu hình GPU phù hợp | Chuẩn hóa hợp đồng gọi model và tách cấu hình theo môi trường |
 | Observability | OpenTelemetry, Jaeger, Prometheus, Grafana | Tracing và metrics |
 | Deployment | Docker Compose, GitHub Actions; Kubernetes ở giai đoạn mở rộng | Giảm độ phức tạp ban đầu |
@@ -148,7 +148,7 @@ Stack là đề xuất, không phải yêu cầu bắt buộc. Chọn model dự
 
 ### Document ingestion
 
-Upload hoặc đồng bộ nguồn → xác định quyền → lưu file → enqueue → parse/OCR → chunk → embedding → index → cập nhật trạng thái. Chỉ công bố phiên bản mới khi các index cần thiết đã sẵn sàng. Đồng bộ ACL và xóa phải loại bỏ nội dung khỏi phạm vi truy xuất theo thời hạn thu hồi đã chốt.
+Upload hoặc đồng bộ nguồn → xác định quyền → lưu file → hàng đợi → parse/OCR → chunk → embedding → index → cập nhật trạng thái. Chỉ công bố phiên bản mới khi các index cần thiết đã sẵn sàng. Đồng bộ ACL và xóa phải loại bỏ nội dung khỏi phạm vi truy xuất theo thời hạn thu hồi đã chốt.
 
 ### RAG query
 

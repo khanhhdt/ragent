@@ -36,6 +36,13 @@ repos = (
 for repo, revision, files in repos:
     snapshot_download(repo, revision=revision, allow_patterns=files, local_dir=root / repo.replace("/", "--"))
 PY
+RUN HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_XET=1 python - <<'PY'
+import os
+
+from docling_core.transforms.chunker.tokenizer.huggingface import download_tokenizer
+
+download_tokenizer("BAAI/bge-m3", os.environ["DOCLING_ARTIFACTS_PATH"], revision="5617a9f61b028005a4858fdac845db406aefb181")
+PY
 COPY ragent ./ragent
 COPY evaluation ./evaluation
 RUN uv pip install --no-deps --no-cache .
