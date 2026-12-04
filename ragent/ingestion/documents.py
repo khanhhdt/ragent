@@ -49,8 +49,28 @@ def upload_metadata(filename: str, content: bytes, maximum: int) -> tuple[str, s
 def extract_chunks(
     content: bytes, filename: str, tenant_id: str, version_id: str, settings: Settings,
 ) -> list[Chunk]:
+    extension = PurePath(filename).suffix.lower()
+    chunker = docling_chunker(settings.embedding_model_path)
+    chunks: list[Chunk] = []
     try:
-        document = document_for_chunking(content, filename, settings)
+        if extension == ".pdf":
+            page_ocr = inspect_pdf(content, settings.max_pages)
+            total_pages = len(page_ocr)
+            batch_size = settings.pdf_page_batch_size
+            for start in range(1, total_pages + 1, batch_size):
+                end = min(start + batch_size - 1, total_pages)
+                batch_ocr = settings.ocr_enabled and any(page_ocr[start - 1 : end])
+                page_range = None if (start == 1 and end == total_pages) else (start, end)
+                document = convert_document(
+                    content, filename, settings, ocr_enabled=batch_ocr, page_range=page_range,
+                )
+                if document is not None:
+                    chunks.extend(_chunk_document(document, chunker, tenant_id, version_id, True, len(chunks)))
+        else:
+            document = document_for_chunking(content, filename, settings)
+            if document is None:
+                raise InvalidDocument("empty_document")
+            chunks.extend(_chunk_document(document, chunker, tenant_id, version_id, False, 0))
     except InvalidDocument:
         raise
     except LimitReachedError as error:
@@ -58,29 +78,40 @@ def extract_chunks(
     except (ValueError, KeyError, EOFError, PdfReadError, zipfile.BadZipFile) as error:
         raise InvalidDocument("invalid_document") from error
 
-    if document is None:
-        raise InvalidDocument("empty_document")
-    is_pdf = PurePath(filename).suffix.lower() == ".pdf"
-    with operation("docling_chunk"):
-        chunker = docling_chunker(settings.embedding_model_path)
-        chunks = []
-        for chunk in chunker.chunk(dl_doc=document):
-            if not (text := " ".join(chunker.contextualize(chunk=chunk).split())):
-                continue
-            # The index stores one page number, so keep the first source page of a PDF chunk.
-            page = next((prov.page_no for item in chunk.meta.doc_items for prov in item.prov), None) if is_pdf else None
-            chunk_id = str(uuid5(NAMESPACE_URL, f"ragent:{version_id}:{len(chunks)}"))
-            chunks.append(Chunk(chunk_id, tenant_id, version_id, text, page))
     if not chunks:
         raise InvalidDocument("empty_document")
     return chunks
 
 
+def _normalize_chunk_text(raw: str) -> str:
+    lines = [" ".join(line.split()) for line in raw.splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return ""
+    # Preserve row newlines for Markdown tables while keeping prose single-line.
+    if any(line.startswith("|") for line in lines):
+        return "\n".join(lines)
+    return " ".join(lines)
+
+
+def _chunk_document(
+    document, chunker, tenant_id: str, version_id: str, is_pdf: bool, offset: int,
+) -> list[Chunk]:
+    chunks: list[Chunk] = []
+    with operation("docling_chunk"):
+        for chunk in chunker.chunk(dl_doc=document):
+            if not (text := _normalize_chunk_text(chunker.contextualize(chunk=chunk))):
+                continue
+            # The index stores one page number, so keep the first source page of a PDF chunk.
+            page = next((prov.page_no for item in chunk.meta.doc_items for prov in item.prov), None) if is_pdf else None
+            chunk_id = str(uuid5(NAMESPACE_URL, f"ragent:{version_id}:{offset + len(chunks)}"))
+            chunks.append(Chunk(chunk_id, tenant_id, version_id, text, page))
+    return chunks
+
+
 def document_for_chunking(content: bytes, filename: str, settings: Settings):
     extension = PurePath(filename).suffix.lower()
-    if extension == ".pdf":
-        validate_pdf(content, settings.max_pages)
-    elif extension == ".docx":
+    if extension == ".docx":
         validate_docx(content, settings.max_upload_bytes)
     elif extension in {".html", ".htm"}:
         # Preserve parsing for .htm versions accepted before upload support was removed.
@@ -97,6 +128,20 @@ def document_for_chunking(content: bytes, filename: str, settings: Settings):
     return convert_document(content, filename, settings) if content else None
 
 
+def _markdown_serializer_provider():
+    from docling_core.transforms.chunker.hierarchical_chunker import (
+        ChunkingDocSerializer,
+        ChunkingSerializerProvider,
+    )
+    from docling_core.transforms.serializer.markdown import MarkdownTableSerializer
+
+    class MarkdownTableChunkingSerializerProvider(ChunkingSerializerProvider):
+        def get_serializer(self, doc):
+            return ChunkingDocSerializer(doc=doc, table_serializer=MarkdownTableSerializer())
+
+    return MarkdownTableChunkingSerializerProvider()
+
+
 @lru_cache(maxsize=2)
 def docling_chunker(embedding_model_path: str | None):
     from docling.chunking import HybridChunker
@@ -111,10 +156,15 @@ def docling_chunker(embedding_model_path: str | None):
             "BAAI/bge-m3", max_tokens=CHUNK_MAX_TOKENS, revision=BGE_TOKENIZER_REVISION,
             artifacts_path=os.environ.get("DOCLING_ARTIFACTS_PATH"),
         )
-    return HybridChunker(tokenizer=tokenizer, always_emit_headings=True)
+    return HybridChunker(
+        tokenizer=tokenizer,
+        serializer_provider=_markdown_serializer_provider(),
+        always_emit_headings=True,
+        repeat_table_header=True,
+    )
 
 
-def validate_pdf(content: bytes, maximum_pages: int):
+def inspect_pdf(content: bytes, maximum_pages: int) -> list[bool]:
     reader = PdfReader(io.BytesIO(content))
     if reader.is_encrypted:
         raise InvalidDocument("encrypted_pdf")
@@ -123,7 +173,11 @@ def validate_pdf(content: bytes, maximum_pages: int):
         raise InvalidDocument("too_many_pages")
     if not page_count:
         raise InvalidDocument("empty_document")
-    get_current_span().set_attribute("document.pdf_pages", page_count)
+    page_ocr = [not (page.extract_text() or "").strip() and bool(page.images) for page in reader.pages]
+    span = get_current_span()
+    span.set_attribute("document.pdf_pages", page_count)
+    span.set_attribute("document.pdf_needs_ocr", any(page_ocr))
+    return page_ocr
 
 
 def validate_docx(content: bytes, maximum: int):
@@ -132,8 +186,8 @@ def validate_docx(content: bytes, maximum: int):
             raise InvalidDocument("expanded_document_too_large")
 
 
-@lru_cache(maxsize=2)
-def docling_converter(ocr_enabled: bool):
+@lru_cache(maxsize=4)
+def docling_converter(ocr_enabled: bool, table_mode: str = "fast"):
     from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
     from docling.datamodel.backend_options import ThreadedDoclingParseBackendOptions
     from docling.datamodel.base_models import InputFormat
@@ -142,6 +196,7 @@ def docling_converter(ocr_enabled: bool):
     )
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
+    resolved_table_mode = TableFormerMode.ACCURATE if table_mode == "accurate" else TableFormerMode.FAST
     return DocumentConverter(
         allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.HTML],
         format_options={InputFormat.PDF: PdfFormatOption(
@@ -150,7 +205,7 @@ def docling_converter(ocr_enabled: bool):
                 accelerator_options=AcceleratorOptions(device=AcceleratorDevice.CPU),
                 do_ocr=ocr_enabled,
                 ocr_options=TesseractCliOcrOptions(lang=["vie", "eng"]),
-                table_structure_options=TableStructureOptions(mode=TableFormerMode.FAST),
+                table_structure_options=TableStructureOptions(mode=resolved_table_mode),
                 ocr_batch_size=1,
                 layout_batch_size=1,
                 table_batch_size=1,
@@ -161,15 +216,23 @@ def docling_converter(ocr_enabled: bool):
     )
 
 
-def convert_document(content: bytes, filename: str, settings: Settings):
+def convert_document(
+    content: bytes,
+    filename: str,
+    settings: Settings,
+    ocr_enabled: bool | None = None,
+    page_range: tuple[int, int] | None = None,
+):
     from docling.datamodel.base_models import ConversionStatus, FailureCategory
     from docling_core.types.io import DocumentStream
 
+    use_ocr = settings.ocr_enabled if ocr_enabled is None else ocr_enabled
+    kwargs = {"page_range": page_range} if page_range is not None else {}
     with operation("docling_convert") as span:
-        result = docling_converter(settings.ocr_enabled).convert(
+        result = docling_converter(use_ocr, settings.table_mode).convert(
             DocumentStream(name=filename, stream=io.BytesIO(content)),
             max_file_size=settings.max_upload_bytes, max_num_pages=settings.max_pages,
-            raises_on_error=False,
+            raises_on_error=False, **kwargs,
         )
         if result.status != ConversionStatus.SUCCESS:
             if any(error.category == FailureCategory.TIMEOUT for error in result.errors):

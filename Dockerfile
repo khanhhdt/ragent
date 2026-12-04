@@ -21,6 +21,7 @@ RUN if [ "$INSTALL_OPENVINO" = 1 ]; then \
       uv pip install --no-cache openvino==2026.5.0; \
     fi
 ENV DOCLING_ARTIFACTS_PATH=/opt/docling-models DOCLING_DEBUG_PROFILE_PIPELINE_TIMINGS=true
+ARG INSTALL_TABLEFORMER_ACCURATE=0
 RUN HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_XET=1 python - <<'PY'
 import os
 from pathlib import Path
@@ -28,10 +29,13 @@ from pathlib import Path
 from huggingface_hub import snapshot_download
 
 root = Path(os.environ["DOCLING_ARTIFACTS_PATH"])
+tableformer_patterns = ["model_artifacts/tableformer/fast/*"]
+if os.environ.get("INSTALL_TABLEFORMER_ACCURATE") == "1":
+    tableformer_patterns.append("model_artifacts/tableformer/accurate/*")
 repos = (
     ("docling-project/docling-layout-heron", "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8",
      ["config.json", "preprocessor_config.json", "model.safetensors"]),
-    ("docling-project/docling-models", "v2.3.0", ["model_artifacts/tableformer/fast/*"]),
+    ("docling-project/docling-models", "v2.3.0", tableformer_patterns),
 )
 for repo, revision, files in repos:
     snapshot_download(repo, revision=revision, allow_patterns=files, local_dir=root / repo.replace("/", "--"))

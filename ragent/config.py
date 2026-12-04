@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     reranker_model: str = ""
     reranker_revision: str | None = None
     ocr_enabled: bool = True
+    table_mode: Literal["fast", "accurate"] = "fast"
+    pdf_page_batch_size: int = Field(30, ge=1)
     max_upload_bytes: int = Field(20 * 1024 * 1024, gt=0)
     max_pages: int = Field(250, gt=0)
     max_acl_versions: int = Field(10_000, ge=1, le=65_536)

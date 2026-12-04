@@ -227,7 +227,7 @@ def test_blank_pdf_has_no_searchable_chunks(env, monkeypatch):
 
     result = SimpleNamespace(status=ConversionStatus.SUCCESS, document=DoclingDocument(name="blank"), timings={})
     converter = SimpleNamespace(convert=lambda *_args, **_kwargs: result)
-    monkeypatch.setattr("ragent.ingestion.documents.docling_converter", lambda _enabled: converter)
+    monkeypatch.setattr("ragent.ingestion.documents.docling_converter", lambda *_args, **_kwargs: converter)
     pdf = PdfWriter()
     pdf.add_blank_page(width=595, height=842)
     output = io.BytesIO()
@@ -244,7 +244,7 @@ def test_ingestion_does_not_publish_a_partially_converted_pdf(env, monkeypatch):
         errors=[SimpleNamespace(category=FailureCategory.TIMEOUT)],
     )
     converter = SimpleNamespace(convert=lambda *_args, **_kwargs: result)
-    monkeypatch.setattr("ragent.ingestion.documents.docling_converter", lambda _enabled: converter)
+    monkeypatch.setattr("ragent.ingestion.documents.docling_converter", lambda *_args, **_kwargs: converter)
     pdf = PdfWriter()
     pdf.add_blank_page(width=595, height=842)
     output = io.BytesIO()
@@ -349,3 +349,63 @@ def test_retrieval_scores_use_unique_documents():
     assert recall == 1
     assert mrr == .5
     assert round(ndcg, 3) == .631
+
+
+def test_docling_preserves_markdown_table_and_repeats_header_on_large_table(env):
+    docx = WordDocument()
+    docx.add_heading("Equipment Catalog", level=1)
+    table = docx.add_table(rows=40, cols=3)
+    for col, header in enumerate(("Code", "Description", "Price")):
+        table.rows[0].cells[col].text = header
+    for row in range(1, 40):
+        table.rows[row].cells[0].text = f"ITEM-{row:03d}"
+        table.rows[row].cells[1].text = f"Enterprise hardware component number {row} with warranty"
+        table.rows[row].cells[2].text = f"${row * 100}"
+    output = io.BytesIO()
+    docx.save(output)
+
+    settings = env.services.settings
+    chunks = extract_chunks(output.getvalue(), "catalog.docx", "tenant", "test", settings)
+    tokenizer = docling_chunker(settings.embedding_model_path).tokenizer
+    table_chunks = [chunk.text for chunk in chunks if "| Code" in chunk.text]
+    assert len(table_chunks) >= 3
+    assert all("Equipment Catalog" in text and "|---" in text for text in table_chunks)
+    assert all(tokenizer.count_tokens(text) <= CHUNK_MAX_TOKENS for text in table_chunks)
+    assert any("ITEM-001" in text for text in table_chunks)
+    assert any("ITEM-039" in text for text in table_chunks)
+
+
+def test_pdf_fast_path_skips_ocr_for_text_pdfs_and_batches_large_pdfs(env, monkeypatch):
+    from docling.datamodel.base_models import ConversionStatus
+    from docling_core.types.doc import DocItemLabel, DoclingDocument
+
+    calls = []
+
+    def fake_converter(ocr_enabled, table_mode="fast"):
+        def convert(_stream, **kwargs):
+            calls.append((ocr_enabled, table_mode, kwargs.get("page_range")))
+            doc = DoclingDocument(name="batch")
+            doc.add_text(label=DocItemLabel.PARAGRAPH, text=f"Batch content {len(calls)}")
+            return SimpleNamespace(status=ConversionStatus.SUCCESS, document=doc, timings={})
+        return SimpleNamespace(convert=convert)
+
+    pages = [
+        SimpleNamespace(extract_text=lambda: "Page 1 text", images=[]),
+        SimpleNamespace(extract_text=lambda: "Page 2 text", images=[]),
+        SimpleNamespace(extract_text=lambda: "", images=[object()]),
+        SimpleNamespace(extract_text=lambda: "Page 4 text", images=[]),
+        SimpleNamespace(extract_text=lambda: "Page 5 text", images=[]),
+    ]
+    monkeypatch.setattr("ragent.ingestion.documents.PdfReader", lambda _buf: SimpleNamespace(is_encrypted=False, pages=pages))
+    monkeypatch.setattr("ragent.ingestion.documents.docling_converter", fake_converter)
+
+    settings = env.services.settings.model_copy(update={"ocr_enabled": True, "pdf_page_batch_size": 2, "table_mode": "accurate"})
+    chunks = extract_chunks(b"%PDF-1.7\n", "report.pdf", "tenant", "v1", settings)
+
+    assert calls == [
+        (False, "accurate", (1, 2)),
+        (True, "accurate", (3, 4)),
+        (False, "accurate", (5, 5)),
+    ]
+    assert len(chunks) == 3
+    assert len({chunk.id for chunk in chunks}) == 3
