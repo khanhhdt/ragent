@@ -2,7 +2,7 @@
 from sqlalchemy import select
 
 from ragent.config import Settings
-from ragent.ingestion.documents import extract_chunks
+from ragent.ingestion.documents import load_or_extract_chunks
 from ragent.models import Document, DocumentVersion
 from ragent.services import configure
 
@@ -19,13 +19,15 @@ def rebuild(services) -> int:
         )
         count = 0
         for version, tenant_id in sources:
-            chunks = extract_chunks(
-                services.storage.read(version.object_key), version.filename, tenant_id, version.id,
-                services.settings,
+            chunks = load_or_extract_chunks(
+                services.storage, version.object_key, version.filename, tenant_id, version.id,
+                services.settings, use_cache=True,
             )
-            for offset in range(0, len(chunks), 64):
-                batch = chunks[offset:offset + 64]
-                services.indexes.write(batch, services.embedder.passages([chunk.text for chunk in batch]))
+            batch_size = services.settings.index_write_batch_size
+            for offset in range(0, len(chunks), batch_size):
+                batch = chunks[offset:offset + batch_size]
+                is_last = offset + batch_size >= len(chunks)
+                services.indexes.write(batch, services.embedder.passages([chunk.text for chunk in batch]), wait=is_last)
             count += 1
     return count
 

@@ -75,7 +75,7 @@ def permitted_versions(
         .where(
             *readable_documents(member),
             DocumentVersion.id.in_(version_ids),
-            DocumentVersion.status == "ready",
+            DocumentVersion.status.in_(("ready", "archived")),
         )
     )
     if active_only:

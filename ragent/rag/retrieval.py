@@ -149,7 +149,8 @@ class RAG:
         for claim in output.claims:
             chunk = sources.get(claim.source_id)
             quote = re.sub(r"\s+", " ", claim.quote).strip()
-            if not chunk or len(quote) < 5 or quote not in chunk.text:
+            chunk_text = re.sub(r"\s+", " ", chunk.text).strip() if chunk else ""
+            if not chunk or len(quote) < 5 or quote not in chunk_text:
                 return unsupported, []
             doc_id, title = documents[chunk.version_id]
             url = f"/v1/documents/{doc_id}/versions/{chunk.version_id}/content"

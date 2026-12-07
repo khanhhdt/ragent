@@ -120,7 +120,8 @@ def test_failed_partial_index_keeps_old_version_active_until_retry(env):
     assert upload(env, "The purchase deadline is 72 hours.", path=path) == {
         **replacement, "status": "ready",
     }
-    assert len(env.services.indexes.by_vector) == len(env.services.indexes.by_keyword) == 2
+    assert len(env.services.indexes.by_vector) == len(env.services.indexes.by_keyword) == 1
+    assert {c.version_id for c in env.services.indexes.by_vector.values()} == {replacement["version_id"]}
 
 
 def test_deleted_document_disappears_before_asynchronous_cleanup(env):
@@ -404,8 +405,8 @@ def test_pdf_fast_path_skips_ocr_for_text_pdfs_and_batches_large_pdfs(env, monke
 
     assert calls == [
         (False, "accurate", (1, 2)),
-        (True, "accurate", (3, 4)),
-        (False, "accurate", (5, 5)),
+        (True, "accurate", (3, 3)),
+        (False, "accurate", (4, 5)),
     ]
     assert len(chunks) == 3
     assert len({chunk.id for chunk in chunks}) == 3

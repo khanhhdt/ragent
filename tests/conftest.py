@@ -27,9 +27,14 @@ class MemoryIndexes:
         self.by_vector = {}
         self.by_keyword = {}
         self.calls = []
+        self.write_waits = []
         self.fail_write = False
 
-    def write(self, chunks, vectors):
+    def provision(self):
+        pass
+
+    def write(self, chunks, vectors, *, wait: bool = True):
+        self.write_waits.append(wait)
         self.by_vector.update((chunk.id, chunk) for chunk in chunks)
         self.by_keyword.update((chunk.id, chunk) for chunk in chunks)
         if self.fail_write:

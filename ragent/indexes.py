@@ -1,7 +1,7 @@
 import hashlib
 import math
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, fields
 from functools import cached_property
 from unicodedata import normalize
 
@@ -18,6 +18,18 @@ class Chunk:
     version_id: str
     text: str
     page: int | None
+    chunk_index: int = 0
+    page_end: int | None = None
+    headings: list[str] = field(default_factory=list)
+    title: str | None = None
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> "Chunk":
+        allowed = {item.name for item in fields(cls)}
+        filtered = {key: value for key, value in payload.items() if key in allowed}
+        if filtered.get("headings") is None and "headings" in filtered:
+            filtered["headings"] = []
+        return cls(**filtered)
 
 
 class E5Embedder:
@@ -130,7 +142,7 @@ class SearchIndexes:
     def __init__(self, settings: Settings, dimension: int):
         self.collection = f"/collections/{settings.index_name}"
         self.dimension = dimension
-        self.vectors = httpx.Client(base_url=settings.qdrant_url, timeout=10)
+        self.vectors = httpx.Client(base_url=settings.qdrant_url, timeout=settings.qdrant_timeout_seconds)
 
     def provision(self):
         status = self.vectors.get(self.collection)
@@ -153,16 +165,16 @@ class SearchIndexes:
                 "field_name": field, "field_schema": "keyword",
             }).raise_for_status()
 
-    def write(self, chunks: list[Chunk], vectors: list[list[float]]):
+    def write(self, chunks: list[Chunk], vectors: list[list[float]], *, wait: bool = True):
         points = [
             {
                 "id": chunk.id,
-                "vector": {"dense": vector, "bm25": self._bm25(chunk.text)},
+                "vector": {"dense": vector, "bm25": self._bm25(self._bm25_source(chunk))},
                 "payload": asdict(chunk),
             }
             for chunk, vector in zip(chunks, vectors, strict=True)
         ]
-        self.vectors.put(f"{self.collection}/points", params={"wait": "true"}, json={
+        self.vectors.put(f"{self.collection}/points", params={"wait": "true" if wait else "false"}, json={
             "points": points,
         }).raise_for_status()
 
@@ -186,7 +198,13 @@ class SearchIndexes:
             "query": query, "using": using, "filter": self._vector_filter(tenant_id, version_ids),
             "limit": limit, "with_payload": True,
         }).raise_for_status().json()
-        return [Chunk(**item["payload"]) for item in response["result"]["points"]]
+        return [Chunk.from_payload(item["payload"]) for item in response["result"]["points"]]
+
+    @staticmethod
+    def _bm25_source(chunk: Chunk) -> str:
+        if chunk.title and chunk.title.casefold() not in chunk.text.casefold():
+            return f"{chunk.title}\n{chunk.text}"
+        return chunk.text
 
     @staticmethod
     def _bm25(text: str) -> dict:

@@ -1,7 +1,34 @@
-from sqlalchemy import select
+import logging
+
+from sqlalchemy import event, select
 
 from ragent.jobs import enqueue
 from ragent.models import Document, DocumentVersion, new_id
+
+logger = logging.getLogger("ragent")
+
+
+def _register_s3_rollback_cleanup(db, storage, object_key: str):
+    pending = db.info.setdefault("pending_s3_uploads", [])
+    pending.append((storage, object_key))
+    if db.info.get("pending_s3_cleanup_registered"):
+        return
+    db.info["pending_s3_cleanup_registered"] = True
+
+    def _on_commit(session):
+        session.info.get("pending_s3_uploads", []).clear()
+
+    def _on_rollback(session):
+        uploads = list(session.info.get("pending_s3_uploads", []))
+        session.info.get("pending_s3_uploads", []).clear()
+        for target_storage, key in uploads:
+            try:
+                target_storage.delete(key)
+            except Exception as error:
+                logger.warning("s3_rollback_cleanup_failed key=%s error=%s", key, type(error).__name__)
+
+    event.listen(db, "after_commit", _on_commit)
+    event.listen(db, "after_rollback", _on_rollback)
 
 
 def save_document(db, services, member, filename, media_type, checksum, content, doc=None):
@@ -15,7 +42,7 @@ def save_document(db, services, member, filename, media_type, checksum, content,
     if version:
         if version.status == "ready":
             doc.latest_version_id = doc.active_version_id = version.id
-        elif version.status != "queued" or doc.latest_version_id != version.id:
+        elif version.status not in {"queued", "processing"} or doc.latest_version_id != version.id:
             version.status = "queued"
             doc.latest_version_id = version.id
             enqueue(db, member.tenant_id, "ingest", version.id)
@@ -23,6 +50,7 @@ def save_document(db, services, member, filename, media_type, checksum, content,
         version_id = new_id()
         object_key = f"{member.tenant_id}/{doc.id}/{version_id}"
         services.storage.put(object_key, content, media_type)
+        _register_s3_rollback_cleanup(db, services.storage, object_key)
         version = DocumentVersion(
             id=version_id, document_id=doc.id, filename=filename, content_hash=checksum,
             media_type=media_type, object_key=object_key, status="queued",

@@ -27,6 +27,7 @@ x-app: &app
     CHAT_LIMIT_PER_MINUTE: ${CHAT_LIMIT_PER_MINUTE:-30}
     UPLOAD_LIMIT_PER_MINUTE: ${UPLOAD_LIMIT_PER_MINUTE:-30}
     OCR_ENABLED: ${OCR_ENABLED:-true}
+    CHUNK_MAX_TOKENS: ${CHUNK_MAX_TOKENS:-256}
     LLM_MODE: ${LLM_MODE:-fake}
     LLM_BOUNDARY: ${LLM_BOUNDARY:-external}
     LLM_MODEL: ${LLM_MODEL:-}
@@ -59,11 +60,15 @@ services:
       interval: 3s
       timeout: 3s
       retries: 25
+    ports:
+      - "127.0.0.1:5433:5432"
 
   qdrant:
     image: qdrant/qdrant:v1.15.5
     volumes:
       - qdrant:/qdrant/storage
+    ports:
+      - "127.0.0.1:6333:6333"
 
   seaweed:
     image: chrislusf/seaweedfs:4.06
@@ -73,6 +78,9 @@ services:
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-local-object-storage-key}
     volumes:
       - s3:/data
+    ports:
+      - "127.0.0.1:8888:8888"
+      - "127.0.0.1:9333:9333"
 
   identity-db:
     image: postgres:17-alpine
@@ -146,6 +154,9 @@ services:
   worker:
     <<: *app
     command: ["python", "-m", "ragent.worker"]
+    environment:
+      <<: *app-env
+      WORKER_KINDS: ${WORKER_KINDS:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -197,7 +208,7 @@ services:
     image: grafana/grafana:12.1.1
     profiles: ["observe"]
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-grafana-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-admin}
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro

@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     s3_secret_key: SecretStr = SecretStr("local-object-storage-key")
     s3_bucket: str = "ragent"
     qdrant_url: str = "http://localhost:6333"
+    qdrant_timeout_seconds: float = Field(30.0, gt=0)
+    index_write_batch_size: int = Field(128, ge=1)
     index_name: str = "ragent_hybrid_chunks_v2"
     embedder: Literal["e5", "bge", "fake"] = "e5"
     model_revision: str = "fd1525a9fd15316a2d503bf26ab031a61d056e98"
@@ -31,6 +33,8 @@ class Settings(BaseSettings):
     reranker_model: str = ""
     reranker_revision: str | None = None
     ocr_enabled: bool = True
+    pdf_ocr_min_chars: int = Field(30, ge=0)
+    chunk_max_tokens: int = Field(256, ge=64, le=2048)
     table_mode: Literal["fast", "accurate"] = "fast"
     pdf_page_batch_size: int = Field(30, ge=1)
     max_upload_bytes: int = Field(20 * 1024 * 1024, gt=0)
@@ -51,7 +55,9 @@ class Settings(BaseSettings):
     sandbox_url: str = "http://localhost:8001"
     sandbox_token: SecretStr = SecretStr("local-sandbox-token")
     enabled_workflows: list[str] = Field(default_factory=lambda: ["purchase", "it-ticket"])
+    worker_kinds: list[str] = Field(default_factory=list)
     approval_ttl_seconds: int = Field(86_400, gt=0)
+    job_lease_seconds: int = Field(900, gt=0)
     eval_dataset_dir: str = "/app/evaluation"
     otel_endpoint: str = ""
 
@@ -69,6 +75,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_api_provider(self):
+        known_job_kinds = {"ingest", "delete", "evaluate", "purchase", "workflow"}
+        if unknown := set(self.worker_kinds) - known_job_kinds:
+            raise ValueError(f"Unknown WORKER_KINDS: {sorted(unknown)}")
         if self.llm_mode == "api" and not self.llm_model:
             raise ValueError("LLM_MODEL is required when LLM_MODE=api")
         if self.enable_reranker and not self.reranker_model:

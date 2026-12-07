@@ -126,7 +126,7 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
     def source(doc_id: UUID, version_id: UUID, db: DB, member: Actor):
         doc = visible_document(db, member, doc_id)
         version = db.get(DocumentVersion, str(version_id))
-        if not version or version.document_id != doc.id or version.status != "ready":
+        if not version or version.document_id != doc.id or version.status not in {"ready", "archived"}:
             raise HTTPException(404, "Version not found")
         content = services.storage.read(version.object_key)
         if not permitted_versions(db, member, [version.id]):
