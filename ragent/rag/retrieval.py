@@ -1,16 +1,32 @@
 import re
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from math import isfinite
+from threading import Lock
+from unicodedata import normalize
 
 from langchain_core.runnables import RunnableLambda
+from opentelemetry.trace import get_current_span
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ragent.contracts import ChatResult, Citation, SearchHit
 from ragent.indexes import Chunk
 from ragent.models import Document, DocumentVersion, Member, Tenant
-from ragent.observability import operation
+from ragent.observability import CHAT_OUTCOMES, operation
 from ragent.security import permitted_versions, readable_documents
+
+
+QUOTE_TRANSLATION = str.maketrans({
+    "\u201c": '"', "\u201d": '"', "\u201e": '"',
+    "\u2018": "'", "\u2019": "'",
+    "\u2013": "-", "\u2014": "-", "\u2212": "-",
+})
+
+
+def _normalize_for_quote(text: str) -> str:
+    return re.sub(r"\s+", " ", normalize("NFKC", text).translate(QUOTE_TRANSLATION)).strip()
 
 
 class RetrievalUnavailable(RuntimeError):
@@ -42,6 +58,8 @@ class RAG:
         self.gateway = gateway
         self.settings = settings
         self.reranker = reranker
+        self._embed_cache: OrderedDict[str, list[float]] = OrderedDict()
+        self._embed_cache_lock = Lock()
         self.threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="retrieval")
         self.chat_pipeline = (
             RunnableLambda(self.retrieve_for_chat, name="authorized_retrieval")
@@ -49,58 +67,138 @@ class RAG:
         )
 
     def retrieve_for_chat(self, request):
-        db, member, question = request
-        return db, member, question, self.retrieve(db, member, question)
+        db, member, question, document_ids = request
+        chunks = self.retrieve(db, member, question, document_ids=document_ids)
+        verified = {chunk.version_id for chunk in chunks}
+        return db, member, question, chunks, verified
 
     def answer_from_context(self, context):
-        return self.answer(*context)
+        db, member, question, chunks, verified = context
+        return self.answer(db, member, question, chunks, preverified_versions=verified)
 
-    def chat(self, db: Session, member: Member, question: str):
-        return self.chat_pipeline.invoke((db, member, question), config={"callbacks": []})
+    def contextualize_question(self, db: Session, member: Member, question: str, history: list[tuple[str, str]] | None) -> str:
+        if not history or not hasattr(self.gateway, "contextualize"):
+            return question
+        if self.settings.uses_external_llm:
+            tenant = db.get(Tenant, member.tenant_id, populate_existing=True)
+            if not tenant.allow_external_llm:
+                raise ProviderForbidden("Tenant policy forbids external model calls")
+        with operation("contextualize") as span:
+            rewritten = self.gateway.contextualize(question, history)
+            span.set_attribute("rag.query_rewritten", rewritten != question)
+            return rewritten or question
 
-    def retrieve(self, db: Session, member: Member, query: str, limit=20, mode=None) -> list[Chunk]:
+    def chat(
+        self,
+        db: Session,
+        member: Member,
+        question: str,
+        *,
+        history: list[tuple[str, str]] | None = None,
+        document_ids: list[str] | None = None,
+    ):
+        effective_question = self.contextualize_question(db, member, question, history)
+        return self.chat_pipeline.invoke((db, member, effective_question, document_ids), config={"callbacks": []})
+
+    def retrieve(
+        self,
+        db: Session,
+        member: Member,
+        query: str,
+        limit=20,
+        mode=None,
+        document_ids: list[str] | None = None,
+    ) -> list[Chunk]:
         mode = mode or ("hybrid_rerank" if self.settings.enable_reranker else "hybrid")
         with operation("retrieval"):
-            version_ids = list(db.scalars(
-                select(Document.active_version_id).where(
-                    *readable_documents(member), Document.active_version_id.is_not(None)
-                ).limit(self.settings.max_acl_versions + 1)
-            ))
+            if document_ids is not None and not document_ids:
+                return []
+            stmt = select(Document.active_version_id).where(
+                *readable_documents(member), Document.active_version_id.is_not(None)
+            )
+            if document_ids is not None:
+                stmt = stmt.where(Document.id.in_(document_ids))
+            version_ids = list(db.scalars(stmt.limit(self.settings.max_acl_versions + 1)))
             if not version_ids:
                 return []
+            version_filter: list[str] | None = version_ids
+            permitted: set[str] | None = set(version_ids)
             if len(version_ids) > self.settings.max_acl_versions:
-                raise RetrievalUnavailable("Tenant retrieval scope exceeds the configured limit")
-            permitted = set(version_ids)
+                if member.role == "admin":
+                    # Admin can read all active non-deleted tenant documents; rely on tenant pre-filter + DB post-check.
+                    version_filter = None
+                    permitted = None
+                else:
+                    raise RetrievalUnavailable("Tenant retrieval scope exceeds the configured limit")
+            candidate_limit = max(limit, self.settings.retrieval_candidate_limit)
+            rerank_pool = max(limit, self.settings.rerank_top_n) if (self.reranker and mode == "hybrid_rerank") else limit
             try:
                 if mode == "bm25":
-                    ranked = self.indexes.keyword(member.tenant_id, version_ids, query, limit)
+                    ranked = self.indexes.keyword(member.tenant_id, version_filter, query, limit)
                 elif mode == "vector":
-                    ranked = self.vector(member.tenant_id, version_ids, query, limit)
+                    ranked = self.vector(member.tenant_id, version_filter, query, limit)
+                elif hasattr(self.indexes, "hybrid"):
+                    query_vector = self._embed_query(query)
+                    ranked = self.indexes.hybrid(
+                        member.tenant_id, version_filter, query_vector, query, candidate_limit, max(limit, rerank_pool),
+                    )
                 else:
                     keyword = self.threads.submit(
-                        self.indexes.keyword, member.tenant_id, version_ids, query, limit
+                        self.indexes.keyword, member.tenant_id, version_filter, query, candidate_limit
                     )
-                    vector = self.vector(member.tenant_id, version_ids, query, limit)
+                    vector = self.vector(member.tenant_id, version_filter, query, candidate_limit)
                     ranked = rrf(vector, keyword.result())
             except Exception as error:
                 raise RetrievalUnavailable("Could not query the configured indexes") from error
             ranked = [
                 chunk for chunk in ranked
-                if chunk.tenant_id == member.tenant_id and chunk.version_id in permitted
+                if chunk.tenant_id == member.tenant_id and (permitted is None or chunk.version_id in permitted)
             ]
             allowed_now = permitted_versions(db, member, [c.version_id for c in ranked], active_only=True)
             ranked = [chunk for chunk in ranked if chunk.version_id in allowed_now]
             if self.reranker and ranked and mode == "hybrid_rerank":
-                with operation("reranking"):
-                    ranked = self.reranker.rank(query, ranked[:20])
+                with operation("reranking") as rerank_span:
+                    if hasattr(self.reranker, "rank_with_scores"):
+                        scored = self.reranker.rank_with_scores(query, ranked[:rerank_pool])
+                        if scored:
+                            rerank_span.set_attribute("rag.top_rerank_score", round(scored[0][1], 4))
+                        min_score = self.settings.rerank_min_score
+                        if min_score is not None:
+                            scored = [(chunk, score) for chunk, score in scored if score >= min_score]
+                        ranked = []
+                        for chunk, score in scored:
+                            copy = replace(chunk)
+                            copy.score = score
+                            ranked.append(copy)
+                    else:
+                        ranked = self.reranker.rank(query, ranked[:rerank_pool])
             return ranked[:limit]
 
-    def vector(self, tenant_id: str, version_ids: list[str], query: str, limit: int):
-        with operation("embedding"):
+    def _embed_query(self, query: str) -> list[float]:
+        cache_limit = getattr(self.settings, "query_embed_cache_size", 0)
+        cache_key = " ".join(normalize("NFC", query).split())
+        with operation("embedding") as span:
+            if cache_limit > 0:
+                with self._embed_cache_lock:
+                    cached = self._embed_cache.get(cache_key)
+                    if cached is not None:
+                        self._embed_cache.move_to_end(cache_key)
+                        span.set_attribute("rag.embed_cache_hit", True)
+                        return list(cached)
+            span.set_attribute("rag.embed_cache_hit", False)
             vector = self.embedder.query(query)
         if not all(isfinite(value) for value in vector):
             raise ValueError("Invalid embedding")
-        return self.indexes.vector(tenant_id, version_ids, vector, limit)
+        if cache_limit > 0:
+            with self._embed_cache_lock:
+                self._embed_cache[cache_key] = list(vector)
+                self._embed_cache.move_to_end(cache_key)
+                while len(self._embed_cache) > cache_limit:
+                    self._embed_cache.popitem(last=False)
+        return vector
+
+    def vector(self, tenant_id: str, version_ids: list[str] | None, query: str, limit: int):
+        return self.indexes.vector(tenant_id, version_ids, self._embed_query(query), limit)
 
     def hits(self, db: Session, member: Member, chunks: list[Chunk]) -> list[SearchHit]:
         allowed = permitted_versions(db, member, [c.version_id for c in chunks], active_only=True)
@@ -108,28 +206,113 @@ class RAG:
         return [
             SearchHit(
                 document_id=documents[chunk.version_id][0], version_id=chunk.version_id,
-                chunk_id=chunk.id, title=documents[chunk.version_id][1], page=chunk.page, text=chunk.text,
+                chunk_id=chunk.id, title=documents[chunk.version_id][1], page=chunk.page,
+                page_end=chunk.page_end, headings=list(chunk.headings),
+                score=getattr(chunk, "score", None), text=chunk.text,
             )
             for chunk in chunks if chunk.version_id in documents
         ]
 
-    def answer(self, db: Session, member: Member, question: str, chunks: list[Chunk]):
+    def _expand_and_order_context(self, member: Member, allowed: set[str], primary: list[Chunk], budget: int) -> list[Chunk]:
+        context = list(primary)
+        window = getattr(self.settings, "context_neighbor_window", 0)
+        if window > 0 and len(context) < 8 and hasattr(self.indexes, "fetch_neighbors"):
+            seen_ids = {chunk.id for chunk in context}
+            seen_pos = {(chunk.version_id, chunk.chunk_index) for chunk in context}
+            targets: list[tuple[str, int]] = []
+            for chunk in context[:3]:
+                for delta in range(-window, window + 1):
+                    if delta == 0:
+                        continue
+                    neighbor_index = chunk.chunk_index + delta
+                    if neighbor_index >= 0 and (chunk.version_id, neighbor_index) not in seen_pos:
+                        targets.append((chunk.version_id, neighbor_index))
+                        seen_pos.add((chunk.version_id, neighbor_index))
+            if targets:
+                try:
+                    neighbors = self.indexes.fetch_neighbors(member.tenant_id, targets)
+                except Exception:
+                    neighbors = []
+                for neighbor in neighbors:
+                    if len(context) >= 8:
+                        break
+                    if neighbor.id in seen_ids or neighbor.tenant_id != member.tenant_id or neighbor.version_id not in allowed:
+                        continue
+                    size = len(neighbor.text.encode()) + 64
+                    if size <= budget:
+                        context.append(neighbor)
+                        seen_ids.add(neighbor.id)
+                        budget -= size
+        # Keep document rank order by first appearance, and sort chunks within each document by reading order.
+        version_order: dict[str, int] = {}
+        for chunk in context:
+            version_order.setdefault(chunk.version_id, len(version_order))
+        context.sort(key=lambda chunk: (version_order[chunk.version_id], chunk.chunk_index))
+        return context
+
+    def _select_primary_context(self, chunks: list[Chunk], allowed: set[str], budget: int) -> tuple[list[Chunk], int]:
+        context: list[Chunk] = []
+        deferred: list[Chunk] = []
+        seen_texts: set[str] = set()
+        per_version: dict[str, int] = {}
+        max_per_doc = getattr(self.settings, "max_chunks_per_document", 4)
+        for chunk in chunks:
+            if chunk.version_id not in allowed:
+                continue
+            normalized_text = re.sub(r"\s+", " ", chunk.text).strip().casefold()
+            if not normalized_text or normalized_text in seen_texts:
+                continue
+            seen_texts.add(normalized_text)
+            if per_version.get(chunk.version_id, 0) >= max_per_doc:
+                deferred.append(chunk)
+                continue
+            size = len(chunk.text.encode()) + 64
+            if size <= budget:
+                context.append(chunk)
+                per_version[chunk.version_id] = per_version.get(chunk.version_id, 0) + 1
+                budget -= size
+            if len(context) == 8:
+                break
+        # If slots remain (e.g. single-document corpus), backfill from deferred chunks.
+        for chunk in deferred:
+            if len(context) == 8:
+                break
+            size = len(chunk.text.encode()) + 64
+            if size <= budget:
+                context.append(chunk)
+                budget -= size
+        return context, budget
+
+    @staticmethod
+    def _record_outcome(status: str, reason: str):
+        CHAT_OUTCOMES.labels(status, reason).inc()
+        span = get_current_span()
+        span.set_attribute("rag.outcome_status", status)
+        span.set_attribute("rag.outcome_reason", reason)
+
+    def answer(
+        self,
+        db: Session,
+        member: Member,
+        question: str,
+        chunks: list[Chunk],
+        *,
+        preverified_versions: set[str] | None = None,
+    ):
         unsupported = ChatResult(
             status="insufficient_evidence",
             answer="Không tìm thấy đủ bằng chứng trong các tài liệu bạn được phép truy cập.",
         )
-        allowed = permitted_versions(db, member, [chunk.version_id for chunk in chunks], active_only=True)
-        context = []
-        budget = 12_000
-        for chunk in chunks:
-            size = len(chunk.text.encode()) + 64
-            if chunk.version_id in allowed and size <= budget:
-                context.append(chunk)
-                budget -= size
-            if len(context) == 8:
-                break
+        allowed = (
+            preverified_versions
+            if preverified_versions is not None
+            else permitted_versions(db, member, [chunk.version_id for chunk in chunks], active_only=True)
+        )
+        context, budget = self._select_primary_context(chunks, allowed, 12_000)
         if not context:
+            self._record_outcome("insufficient_evidence", "no_context")
             return unsupported, []
+        context = self._expand_and_order_context(member, allowed, context, budget)
         if self.settings.uses_external_llm:
             tenant = db.get(Tenant, member.tenant_id, populate_existing=True)
             if not tenant.allow_external_llm:
@@ -137,10 +320,13 @@ class RAG:
         with operation("generation"):
             output = self.gateway.ground(question, context)
         if output.status != "answered" or not output.claims:
+            reason = "json_parse_error" if getattr(output, "_parse_error", False) else "llm_abstained"
+            self._record_outcome("insufficient_evidence", reason)
             return unsupported, []
         # Every chunk shown to the model is a dependency of the response.
         versions = sorted({chunk.version_id for chunk in context})
         if set(versions) != permitted_versions(db, member, versions, active_only=True):
+            self._record_outcome("insufficient_evidence", "acl_revoked")
             return unsupported, []
         sources = {chunk.id: chunk for chunk in context}
         documents = metadata(db, versions)
@@ -149,16 +335,22 @@ class RAG:
         for claim in output.claims:
             chunk = sources.get(claim.source_id)
             quote = re.sub(r"\s+", " ", claim.quote).strip()
-            chunk_text = re.sub(r"\s+", " ", chunk.text).strip() if chunk else ""
-            if not chunk or len(quote) < 5 or quote not in chunk_text:
-                return unsupported, []
+            norm_quote = _normalize_for_quote(quote)
+            norm_chunk = _normalize_for_quote(chunk.text) if chunk else ""
+            if not chunk or len(norm_quote) < 5 or norm_quote not in norm_chunk:
+                continue
             doc_id, title = documents[chunk.version_id]
             url = f"/v1/documents/{doc_id}/versions/{chunk.version_id}/content"
             citations.append(Citation(
                 document_id=doc_id, version_id=chunk.version_id, chunk_id=chunk.id,
-                title=title, page=chunk.page, quote=quote, url=url,
+                title=title, page=chunk.page, page_end=chunk.page_end,
+                headings=list(chunk.headings), quote=quote, url=url,
             ))
             statements.append(claim.statement)
+        if not statements:
+            self._record_outcome("insufficient_evidence", "citation_mismatch")
+            return unsupported, []
+        self._record_outcome("answered", "ok")
         return ChatResult(status="answered", answer="\n".join(statements), citations=citations), versions
 
 

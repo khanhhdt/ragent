@@ -8,9 +8,15 @@ import { api, auth, initializeAuth, json, source } from "./api";
 import "./style.css";
 
 type Profile = { id: string; tenant_id: string; role: string; department: string; model: string; features: { rag: boolean; agent: boolean } };
-type Citation = { title: string; page: number | null; quote: string; url: string; chunk_id: string };
+type Citation = {
+  title: string; page: number | null; page_end?: number | null; headings?: string[];
+  quote: string; url: string; chunk_id: string;
+};
 type Answer = { status: string; answer: string; citations: Citation[]; conversation_id: string };
-type Hit = { document_id: string; version_id: string; chunk_id: string; title: string; page: number | null; text: string };
+type Hit = {
+  document_id: string; version_id: string; chunk_id: string; title: string;
+  page: number | null; page_end?: number | null; headings?: string[]; score?: number | null; text: string;
+};
 type ACL = { members: string[]; departments: string[] };
 type DocumentRow = {
   id: string; title: string; status: string; active_version_id: string | null; can_manage: boolean; acl?: ACL; error?: string;
@@ -42,6 +48,13 @@ const statusLabels: Record<string, string> = {
   needs_reconciliation: "Cần đối soát",
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const sourceMeta = (page: number | null, pageEnd?: number | null, headings?: string[]) => {
+  const parts: string[] = [];
+  if (page) parts.push(pageEnd && pageEnd !== page ? `Trang ${page}–${pageEnd}` : `Trang ${page}`);
+  const section = headings?.at(-1);
+  if (section) parts.push(section);
+  return parts.length ? ` · ${parts.join(" · ")}` : "";
+};
 
 function Mark() {
   return <span className="mark"><Boxes size={22} strokeWidth={1.8} /></span>;
@@ -129,7 +142,7 @@ function Ask() {
         {response.citations.map((citation, i) =>
           <button className="citation" key={`${citation.chunk_id}-${i}`}
             onClick={() => void work(() => openSource(citation.url, citation.title, citation.page))}>
-            <FileText size={18} /><span><strong>{citation.title}{citation.page ? ` · Trang ${citation.page}` : ""}</strong>
+            <FileText size={18} /><span><strong>{citation.title}{sourceMeta(citation.page, citation.page_end, citation.headings)}</strong>
               <small>{citation.quote}</small></span><ArrowUpRight size={16} />
           </button>)}
       </article>
@@ -138,7 +151,7 @@ function Ask() {
       <article className="card answer" key={hit.chunk_id}>
         <button className="text-button" onClick={() => void work(() => openSource(
           `/v1/documents/${hit.document_id}/versions/${hit.version_id}/content`, hit.title, hit.page))}>
-          {hit.title}{hit.page ? ` · Trang ${hit.page}` : ""}<ArrowUpRight size={15} />
+          {hit.title}{sourceMeta(hit.page, hit.page_end, hit.headings)}<ArrowUpRight size={15} />
         </button>
         <p>{hit.text}</p>
       </article>

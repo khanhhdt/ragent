@@ -12,11 +12,13 @@ SKU = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9-]{1,32}$")]
 class SearchRequest(BaseModel):
     query: Text
     limit: int = Field(10, ge=1, le=20)
+    document_ids: list[UUID] | None = Field(default=None, max_length=100)
 
 
 class ChatRequest(BaseModel):
     question: Text
     conversation_id: UUID | None = None
+    document_ids: list[UUID] | None = Field(default=None, max_length=100)
 
 
 class Citation(BaseModel):
@@ -25,6 +27,8 @@ class Citation(BaseModel):
     chunk_id: str
     title: str
     page: int | None
+    page_end: int | None = None
+    headings: list[str] = Field(default_factory=list)
     quote: str
     url: str
 
@@ -35,6 +39,9 @@ class SearchHit(BaseModel):
     chunk_id: str
     title: str
     page: int | None
+    page_end: int | None = None
+    headings: list[str] = Field(default_factory=list)
+    score: float | None = None
     text: str
 
 

@@ -31,7 +31,7 @@ def configure(settings: Settings) -> Services:
         if settings.embedder == "fake":
             embedder = FakeEmbedder()
         elif settings.model_backend == "openvino":
-            embedder = OpenVINOBGEEmbedder(settings.embedding_model_path)
+            embedder = OpenVINOBGEEmbedder(settings.embedding_model_path, num_requests=settings.openvino_infer_streams)
         else:
             model = BGEEmbedder if settings.embedder == "bge" else E5Embedder
             embedder = model(settings.model_revision, settings.embedding_model_path, settings.model_device)
@@ -41,7 +41,7 @@ def configure(settings: Settings) -> Services:
             reranker = Reranker(
                 settings.reranker_model, settings.reranker_revision, settings.model_device,
                 local_only=settings.deployment == "pilot" or settings.reranker_model.startswith("/"),
-                backend=settings.model_backend,
+                backend=settings.model_backend, num_requests=settings.openvino_infer_streams,
             )
         rag = RAG(indexes, embedder, gateway, settings, reranker)
     return Services(

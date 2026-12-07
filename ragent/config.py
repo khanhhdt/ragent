@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     max_upload_bytes: int = Field(20 * 1024 * 1024, gt=0)
     max_pages: int = Field(250, gt=0)
     max_acl_versions: int = Field(10_000, ge=1, le=65_536)
+    retrieval_candidate_limit: int = Field(30, ge=1, le=200)
+    rerank_top_n: int = Field(20, ge=1, le=100)
+    rerank_min_score: float | None = None
+    max_chunks_per_document: int = Field(4, ge=1, le=8)
+    context_neighbor_window: int = Field(1, ge=0, le=2)
+    query_embed_cache_size: int = Field(512, ge=0, le=10_000)
+    openvino_infer_streams: int = Field(2, ge=1, le=16)
     upload_limit_per_minute: int = Field(30, gt=0)
     chat_limit_per_minute: int = Field(30, gt=0)
 
@@ -49,7 +56,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = ""
     llm_api_key: SecretStr = SecretStr("")
-    llm_timeout_seconds: float = Field(20.0, gt=0)
+    llm_timeout_seconds: float = Field(45.0, gt=0)
+    llm_first_token_timeout_seconds: float = Field(15.0, gt=0)
     llm_input_usd_per_million: float = Field(0, ge=0)
     llm_output_usd_per_million: float = Field(0, ge=0)
     sandbox_url: str = "http://localhost:8001"

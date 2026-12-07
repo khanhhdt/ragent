@@ -4,6 +4,7 @@ import re
 from dataclasses import asdict, dataclass, field, fields
 from functools import cached_property
 from unicodedata import normalize
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
@@ -71,8 +72,8 @@ class BGEEmbedder(E5Embedder):
 class OpenVINOBGEEmbedder:
     dimension = BGEEmbedder.dimension
 
-    def __init__(self, path: str):
-        self.model = OpenVINOModel(path)
+    def __init__(self, path: str, *, num_requests: int = 2):
+        self.model = OpenVINOModel(path, num_requests=num_requests)
 
     def passages(self, texts: list[str]) -> list[list[float]]:
         from numpy.linalg import norm
@@ -110,13 +111,13 @@ class FakeEmbedder:
 class Reranker:
     def __init__(
         self, name: str, revision: str | None, device: str = "cpu", local_only=False,
-        backend: str = "torch",
+        backend: str = "torch", num_requests: int = 2,
     ):
         self.name = name
         self.revision = revision
         self.device = device
         self.local_only = local_only
-        self.openvino_model = OpenVINOModel(name) if backend == "openvino" else None
+        self.openvino_model = OpenVINOModel(name, num_requests=num_requests) if backend == "openvino" else None
 
     @cached_property
     def model(self):
@@ -126,7 +127,9 @@ class Reranker:
             self.name, revision=self.revision, device=self.device, local_files_only=self.local_only,
         )
 
-    def rank(self, query: str, chunks: list[Chunk]) -> list[Chunk]:
+    def rank_with_scores(self, query: str, chunks: list[Chunk]) -> list[tuple[Chunk, float]]:
+        if not chunks:
+            return []
         if self.openvino_model is not None:
             scores = []
             for offset in range(0, len(chunks), 8):
@@ -134,8 +137,14 @@ class Reranker:
                 scores.extend(self.openvino_model.predict([query] * len(passages), passages).ravel().tolist())
         else:
             scores = self.model.predict([(query, chunk.text) for chunk in chunks], batch_size=8)
-        ranked = sorted(zip(scores, chunks, strict=True), key=lambda item: float(item[0]), reverse=True)
-        return [chunk for _, chunk in ranked]
+        return sorted(
+            ((chunk, float(score)) for score, chunk in zip(scores, chunks, strict=True)),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+
+    def rank(self, query: str, chunks: list[Chunk]) -> list[Chunk]:
+        return [chunk for chunk, _ in self.rank_with_scores(query, chunks)]
 
 
 class SearchIndexes:
@@ -207,14 +216,62 @@ class SearchIndexes:
                 break
         return versions
 
-    def vector(self, tenant_id: str, version_ids: list[str], vector: list[float], limit: int) -> list[Chunk]:
+    def vector(self, tenant_id: str, version_ids: list[str] | None, vector: list[float], limit: int) -> list[Chunk]:
         return self._query(tenant_id, version_ids, vector, "dense", limit)
 
-    def keyword(self, tenant_id: str, version_ids: list[str], query: str, limit: int) -> list[Chunk]:
+    def keyword(self, tenant_id: str, version_ids: list[str] | None, query: str, limit: int) -> list[Chunk]:
         return self._query(tenant_id, version_ids, self._bm25(query), "bm25", limit)
 
+    def hybrid(
+        self,
+        tenant_id: str,
+        version_ids: list[str] | None,
+        vector: list[float],
+        query: str,
+        candidate_limit: int,
+        limit: int,
+    ) -> list[Chunk]:
+        flt = self._vector_filter(tenant_id, version_ids)
+        response = self.vectors.post(f"{self.collection}/points/query", json={
+            "prefetch": [
+                {"query": vector, "using": "dense", "filter": flt, "limit": candidate_limit},
+                {"query": self._bm25(query), "using": "bm25", "filter": flt, "limit": candidate_limit},
+            ],
+            "query": {"fusion": "rrf"},
+            "limit": limit,
+            "with_payload": True,
+        }).raise_for_status().json()
+        return [Chunk.from_payload(item["payload"]) for item in response["result"]["points"]]
+
+    def fetch_neighbors(self, tenant_id: str, targets: list[tuple[str, int]]) -> list[Chunk]:
+        if not targets:
+            return []
+        ids = [
+            str(uuid5(NAMESPACE_URL, f"ragent:{version_id}:{chunk_index}"))
+            for version_id, chunk_index in dict.fromkeys(targets)
+            if chunk_index >= 0
+        ]
+        if not ids:
+            return []
+        response = self.vectors.post(f"{self.collection}/points", json={
+            "ids": ids, "with_payload": True, "with_vector": False,
+        })
+        if response.status_code == 404:
+            return []
+        points = response.raise_for_status().json().get("result") or []
+        allowed_versions = {version_id for version_id, _ in targets}
+        chunks = []
+        for item in points:
+            payload = item.get("payload")
+            if not payload:
+                continue
+            chunk = Chunk.from_payload(payload)
+            if chunk.tenant_id == tenant_id and chunk.version_id in allowed_versions:
+                chunks.append(chunk)
+        return chunks
+
     def _query(
-        self, tenant_id: str, version_ids: list[str], query: list[float] | dict, using: str, limit: int,
+        self, tenant_id: str, version_ids: list[str] | None, query: list[float] | dict, using: str, limit: int,
     ) -> list[Chunk]:
         response = self.vectors.post(f"{self.collection}/points/query", json={
             "query": query, "using": using, "filter": self._vector_filter(tenant_id, version_ids),
@@ -237,8 +294,8 @@ class SearchIndexes:
         }
 
     @staticmethod
-    def _vector_filter(tenant_id: str, version_ids: list[str]) -> dict:
-        return {"must": [
-            {"key": "tenant_id", "match": {"value": tenant_id}},
-            {"key": "version_id", "match": {"any": version_ids}},
-        ]}
+    def _vector_filter(tenant_id: str, version_ids: list[str] | None) -> dict:
+        must: list[dict] = [{"key": "tenant_id", "match": {"value": tenant_id}}]
+        if version_ids is not None:
+            must.append({"key": "version_id", "match": {"any": version_ids}})
+        return {"must": must}

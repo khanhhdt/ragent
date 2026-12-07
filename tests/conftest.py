@@ -65,6 +65,13 @@ class MemoryIndexes:
             chunk for chunk in index.values() if chunk.tenant_id == tenant and chunk.version_id in versions
         ][:limit]
 
+    def fetch_neighbors(self, tenant: str, targets: list[tuple[str, int]]):
+        wanted = set(targets)
+        return [
+            chunk for chunk in self.by_vector.values()
+            if chunk.tenant_id == tenant and (chunk.version_id, chunk.chunk_index) in wanted
+        ]
+
 
 @pytest.fixture(autouse=True)
 def ignore_local_deployment_settings(monkeypatch):

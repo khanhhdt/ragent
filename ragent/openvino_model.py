@@ -1,32 +1,46 @@
 from functools import cached_property
 from os import environ
 from pathlib import Path
+from queue import Queue
 from threading import Lock
 
 
 class OpenVINOModel:
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, num_requests: int = 2):
         self.path = Path(path)
-        self.lock = Lock()
+        self.num_requests = max(1, num_requests)
+        self._init_lock = Lock()
+        self._tokenizer_lock = Lock()
 
     @cached_property
     def runtime(self):
-        from openvino import Core
-        from transformers import AutoTokenizer
+        with self._init_lock:
+            from openvino import Core
+            from transformers import AutoTokenizer
 
-        tokenizer = AutoTokenizer.from_pretrained(self.path, local_files_only=True)
-        compiled = Core().compile_model(self.path / "openvino_model.xml", "CPU", {
-            "PERFORMANCE_HINT": "LATENCY",
-            "INFERENCE_NUM_THREADS": int(environ.get("OMP_NUM_THREADS", "2")),
-        })
-        inputs = [port.get_any_name() for port in compiled.inputs]
-        return tokenizer, compiled, inputs
+            tokenizer = AutoTokenizer.from_pretrained(self.path, local_files_only=True)
+            hint = "THROUGHPUT" if self.num_requests > 1 else "LATENCY"
+            compiled = Core().compile_model(self.path / "openvino_model.xml", "CPU", {
+                "PERFORMANCE_HINT": hint,
+                "INFERENCE_NUM_THREADS": int(environ.get("OMP_NUM_THREADS", "2")),
+            })
+            inputs = [port.get_any_name() for port in compiled.inputs]
+            output_port = compiled.output(0)
+            pool: Queue = Queue(maxsize=self.num_requests)
+            for _ in range(self.num_requests):
+                pool.put(compiled.create_infer_request())
+            return tokenizer, pool, inputs, output_port
 
     def predict(self, texts: list[str], pairs: list[str] | None = None):
-        # Both the tokenizer configuration and the default infer request are shared.
-        with self.lock:
-            tokenizer, compiled, inputs = self.runtime
+        tokenizer, pool, inputs, output_port = self.runtime
+        with self._tokenizer_lock:
             encoded = tokenizer(
                 texts, text_pair=pairs, padding=True, truncation=True, max_length=8192, return_tensors="np",
             )
-            return compiled({name: encoded[name] for name in inputs})[compiled.output(0)]
+        feed = {name: encoded[name] for name in inputs}
+        request = pool.get()
+        try:
+            result = request.infer(feed)[output_port]
+            return result.copy() if hasattr(result, "copy") else result
+        finally:
+            pool.put(request)
