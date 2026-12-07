@@ -1,9 +1,11 @@
 import logging
 import random
+from contextlib import contextmanager
 from datetime import timedelta
+from threading import Event, Thread
 
 from opentelemetry import context, propagate
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 
 from ragent.agent.jobs import mark_workflow_failed, workflow
 from ragent.ingestion.documents import InvalidDocument
@@ -52,10 +54,40 @@ def _format_job_error(error: Exception) -> str:
     return text[:500]
 
 
+@contextmanager
+def _lease_heartbeat(services, job_id: str, expected_attempts: int):
+    stop = Event()
+    lease_seconds = services.settings.job_lease_seconds
+    interval = min(float(services.settings.job_heartbeat_seconds), max(0.05, lease_seconds / 3.0))
+
+    def _beat():
+        while not stop.wait(interval):
+            try:
+                with services.sessions.begin() as db:
+                    result = db.execute(
+                        update(Job)
+                        .where(Job.id == job_id, Job.status == "running", Job.attempts == expected_attempts)
+                        .values(locked_until=utcnow() + timedelta(seconds=lease_seconds))
+                    )
+                    if result.rowcount == 0:
+                        logger.warning("job_heartbeat_lost job_id=%s attempt=%s", job_id, expected_attempts)
+                        return
+            except Exception as error:
+                logger.warning("job_heartbeat_error job_id=%s error=%s", job_id, type(error).__name__)
+
+    thread = Thread(target=_beat, name=f"lease-{job_id[:8]}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=2.0)
+
+
 def _run_detached_ingest(services, job_id: str, tenant_id: str, target_id: str, attempts: int, trace_context: dict, queue_wait_ms: float):
     token = context.attach(propagate.extract(trace_context))
     try:
-        with operation("job_ingest") as span:
+        with operation("job_ingest") as span, _lease_heartbeat(services, job_id, attempts):
             span.set_attribute("job.target_id", target_id)
             span.set_attribute("job.attempt", attempts)
             span.set_attribute("job.queue_wait_ms", queue_wait_ms)
@@ -64,8 +96,8 @@ def _run_detached_ingest(services, job_id: str, tenant_id: str, target_id: str, 
         error_text = _format_job_error(error)
         terminal = isinstance(error, InvalidDocument) or attempts >= MAX_ATTEMPTS
         with services.sessions.begin() as db:
-            job = db.get(Job, job_id)
-            if job:
+            job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
+            if job and job.status == "running" and job.attempts == attempts:
                 job.error = error_text
                 job.locked_until = None
                 if terminal:

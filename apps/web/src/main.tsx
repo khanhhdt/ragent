@@ -25,7 +25,7 @@ type Run = {
 };
 type Evaluation = { id: string; status: string; result?: object };
 type Tab = "ask" | "docs" | "agent" | "approval" | "eval";
-const documentExtensions = ".pdf,.docx,.txt,.html";
+const documentExtensions = ".pdf,.docx,.txt,.md,.html";
 const nav: { id: Tab; label: string; icon: typeof Search }[] = [
   { id: "ask", label: "Hỏi đáp & tìm kiếm", icon: MessageSquare },
   { id: "docs", label: "Tài liệu", icon: BookOpen },
@@ -35,7 +35,8 @@ const nav: { id: Tab; label: string; icon: typeof Search }[] = [
 ];
 
 const statusLabels: Record<string, string> = {
-  queued: "Đang chờ", ready: "Sẵn sàng", failed: "Lỗi", superseded: "Đã thay thế",
+  queued: "Đang chờ", processing: "Đang xử lý", ready: "Sẵn sàng", failed: "Lỗi",
+  superseded: "Đã thay thế", archived: "Đã lưu trữ",
   pending_approval: "Chờ phê duyệt", approved: "Đã duyệt", succeeded: "Hoàn tất",
   rejected: "Đã từ chối", rejected_pending: "Đang ghi nhận từ chối", denied: "Bị chặn",
   needs_reconciliation: "Cần đối soát",
@@ -164,7 +165,7 @@ function Documents() {
   }
   return <div className="stack">
     <div className="card upload-bar">
-      <div><h2>Thư viện tài liệu</h2><p>PDF, DOCX, TXT, HTML · tối đa 20 MB</p></div>
+      <div><h2>Thư viện tài liệu</h2><p>PDF, DOCX, TXT, MD, HTML · tối đa 20 MB</p></div>
       <label className="primary file-button"><Upload size={17} /> Tải tài liệu
         <input type="file" accept={documentExtensions} disabled={busy} onChange={e => {
           const file = e.target.files?.[0];

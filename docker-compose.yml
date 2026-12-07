@@ -154,6 +154,8 @@ services:
   worker:
     <<: *app
     command: ["python", "-m", "ragent.worker"]
+    restart: unless-stopped
+    stop_grace_period: 60s
     environment:
       <<: *app-env
       WORKER_KINDS: ${WORKER_KINDS:-}
@@ -165,6 +167,11 @@ services:
     volumes:
       - worker_model_cache:/home/app/model-cache
       - ${RAGENT_MODEL_DIR:-./artifacts/models}:/models:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 
   sandbox:
     <<: *app

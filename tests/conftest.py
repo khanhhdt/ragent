@@ -46,6 +46,13 @@ class MemoryIndexes:
                 if chunk.tenant_id == tenant and chunk.version_id in versions:
                     del index[key]
 
+    def list_versions(self) -> set[tuple[str, str]]:
+        return {
+            (chunk.tenant_id, chunk.version_id)
+            for index in (self.by_vector, self.by_keyword)
+            for chunk in index.values()
+        }
+
     def vector(self, tenant, versions, vector, limit):
         return self.filtered(self.by_vector, "vector", tenant, versions, limit)
 

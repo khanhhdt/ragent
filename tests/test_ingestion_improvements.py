@@ -430,3 +430,287 @@ def test_configurable_chunk_max_tokens_rich_metadata_and_markdown_upload(env):
     md_chunks = [c for c in env.services.indexes.by_vector.values() if c.version_id == uploaded["version_id"]]
     assert md_chunks
     assert any("VPN Access" in c.headings and "Request IT approval" in c.text and c.title == "onboarding.md" for c in md_chunks)
+
+
+def test_lease_heartbeat_extends_locked_until_during_long_ingest(env, monkeypatch):
+    import time
+    from ragent.models import utc_time
+
+    env.services.settings.job_lease_seconds = 60
+    env.services.settings.job_heartbeat_seconds = 0.05
+    upload = env.client.post(
+        "/v1/documents",
+        headers=env.auth("alice"),
+        files={"file": ("heartbeat.txt", b"Long parse heartbeat verification.", "text/plain")},
+    ).raise_for_status().json()
+
+    leases = []
+    real_extract = ingestion_jobs.extract_chunks
+
+    def slow_extract(*args, **kwargs):
+        with env.db() as db:
+            job = db.scalar(select(Job).where(Job.target_id == upload["version_id"]))
+            leases.append(utc_time(job.locked_until))
+        time.sleep(0.18)
+        with env.db() as db:
+            job = db.scalar(select(Job).where(Job.target_id == upload["version_id"]))
+            leases.append(utc_time(job.locked_until))
+        return real_extract(*args, **kwargs)
+
+    monkeypatch.setattr(ingestion_jobs, "extract_chunks", slow_extract)
+    assert env.process()
+    assert len(leases) == 2 and leases[1] > leases[0]
+
+
+def test_stale_worker_fencing_prevents_overwriting_newer_attempt(env, monkeypatch):
+    upload = env.client.post(
+        "/v1/documents",
+        headers=env.auth("alice"),
+        files={"file": ("fenced.txt", b"Fencing check content.", "text/plain")},
+    ).raise_for_status().json()
+
+    real_extract = ingestion_jobs.extract_chunks
+
+    def steal_lease_mid_parse(*args, **kwargs):
+        with env.db.begin() as db:
+            job = db.scalar(select(Job).where(Job.target_id == upload["version_id"]))
+            job.attempts += 1  # Simulate another worker reclaiming the lease.
+        return real_extract(*args, **kwargs)
+
+    monkeypatch.setattr(ingestion_jobs, "extract_chunks", steal_lease_mid_parse)
+    assert env.process()
+
+    # Stale worker must NOT have published the version or marked the newer attempt succeeded.
+    with env.db() as db:
+        job = db.scalar(select(Job).where(Job.target_id == upload["version_id"]))
+        version = db.get(DocumentVersion, upload["version_id"])
+        assert job.status == "running" and job.attempts == 2
+        assert version.status == "processing"
+
+
+def test_worker_http_app_serves_health_and_metrics_and_503_on_stop():
+    from threading import Event
+    from ragent.worker import create_worker_http_app
+
+    stop = Event()
+    app = create_worker_http_app(stop)
+
+    def call(path: str):
+        captured = {}
+
+        def start_response(status, headers):
+            captured["status"] = status
+            captured["headers"] = dict(headers)
+
+        body = b"".join(app({"PATH_INFO": path, "REQUEST_METHOD": "GET", "QUERY_STRING": ""}, start_response))
+        return captured["status"], body
+
+    status, body = call("/health")
+    assert status.startswith("200") and b'"ok"' in body
+
+    status, body = call("/metrics")
+    assert status.startswith("200") and b"# HELP" in body
+
+    stop.set()
+    status, body = call("/health")
+    assert status.startswith("503") and b'"stopping"' in body
+
+
+def test_list_documents_avoids_n_plus_one_queries_and_returns_pagination_headers(env):
+    from sqlalchemy import event
+
+    headers = env.auth("alice")
+    uploaded = []
+    for idx in range(15):
+        uploaded.append(env.client.post(
+            "/v1/documents",
+            headers=headers,
+            files={"file": (f"doc-{idx:02d}.txt", f"Document body {idx}".encode(), "text/plain")},
+        ).raise_for_status().json())
+    # Mark doc-00.txt (guaranteed on page 1) failed to ensure batch error query stays O(1).
+    with env.db.begin() as db:
+        first_job = db.scalar(select(Job).where(Job.kind == "ingest", Job.target_id == uploaded[0]["version_id"]))
+        first_job.status = "failed"
+        first_job.error = "simulated_error"
+        db.get(DocumentVersion, first_job.target_id).status = "failed"
+
+    engine = env.db.kw["bind"]
+    queries = []
+
+    def count_sql(_conn, _cursor, statement, *_args):
+        queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count_sql)
+    try:
+        response = env.client.get("/v1/documents?offset=0&limit=10", headers=headers)
+    finally:
+        event.remove(engine, "before_cursor_execute", count_sql)
+
+    assert response.status_code == 200
+    assert response.headers["X-Total-Count"] == "15"
+    assert response.headers["X-Next-Offset"] == "10"
+    rows = response.json()
+    assert len(rows) == 10
+    # 1 auth + 1 count + 1 docs + 1 versions + 1 grants + 1 failed job errors = 6 queries (vs ~35+ with N+1).
+    assert len(queries) <= 8, f"Expected constant query count, got {len(queries)}"
+    assert any(row.get("error") == "simulated_error" for row in rows)
+
+    page2 = env.client.get("/v1/documents?offset=10&limit=10", headers=headers)
+    assert page2.status_code == 200
+    assert len(page2.json()) == 5
+    assert "X-Next-Offset" not in page2.headers
+
+
+def test_metrics_exports_running_jobs_and_expired_leases(env):
+    doc = env.client.post(
+        "/v1/documents",
+        headers=env.auth("alice"),
+        files={"file": ("metrics.txt", b"Metrics export verification.", "text/plain")},
+    ).raise_for_status().json()
+
+    with env.db.begin() as db:
+        job = db.scalar(select(Job).where(Job.target_id == doc["version_id"]))
+        job.status = "running"
+        job.locked_until = utcnow() + timedelta(seconds=60)
+
+    healthy_metrics = env.client.get("/metrics").raise_for_status().text
+    assert 'ragent_jobs{kind="ingest",status="running"} 1' in healthy_metrics
+    assert "ragent_jobs_expired_leases 0" in healthy_metrics
+
+    with env.db.begin() as db:
+        job = db.scalar(select(Job).where(Job.target_id == doc["version_id"]))
+        job.locked_until = utcnow() - timedelta(seconds=10)
+
+    stuck_metrics = env.client.get("/metrics").raise_for_status().text
+    assert 'ragent_jobs{kind="ingest",status="running"} 1' in stuck_metrics
+    assert "ragent_jobs_expired_leases 1" in stuck_metrics
+
+
+def test_upload_idempotency_key_deduplicates_and_rejects_mismatched_content(env):
+    from sqlalchemy import func
+    from ragent.models import Document
+
+    headers = {**env.auth("alice"), "Idempotency-Key": "upload-req-001"}
+    payload = b"Idempotent policy document body."
+
+    first = env.client.post(
+        "/v1/documents", headers=headers, files={"file": ("idem.txt", payload, "text/plain")},
+    ).raise_for_status().json()
+    second = env.client.post(
+        "/v1/documents", headers=headers, files={"file": ("idem.txt", payload, "text/plain")},
+    ).raise_for_status().json()
+    assert second == first
+
+    with env.db() as db:
+        assert db.scalar(select(func.count()).select_from(Document)) == 1
+
+    conflict = env.client.post(
+        "/v1/documents", headers=headers, files={"file": ("idem.txt", b"Different content!", "text/plain")},
+    )
+    assert conflict.status_code == 409
+
+
+def test_bounded_upload_rejects_oversized_and_download_streams_content(env, monkeypatch):
+    env.services.settings.max_upload_bytes = 1024
+    headers = env.auth("alice")
+    oversized = env.client.post(
+        "/v1/documents", headers=headers, files={"file": ("big.txt", b"x" * 2048, "text/plain")},
+    )
+    assert oversized.status_code == 413
+
+    env.services.settings.max_upload_bytes = 20 * 1024 * 1024
+    content = b"Streaming download content check. " * 200
+    uploaded = env.client.post(
+        "/v1/documents", headers=headers, files={"file": ("stream.txt", content, "text/plain")},
+    ).raise_for_status().json()
+    assert env.process()
+
+    streamed = []
+    real_stream = env.services.storage.stream
+
+    def spy_stream(key, chunk_size=262_144):
+        streamed.append(key)
+        return real_stream(key, chunk_size=128)
+
+    monkeypatch.setattr(env.services.storage, "stream", spy_stream)
+    response = env.client.get(
+        f"/v1/documents/{uploaded['id']}/versions/{uploaded['version_id']}/content", headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.content == content
+    assert len(streamed) == 1
+
+
+def test_gc_reconcile_prunes_stale_jobs_and_orphans_while_protecting_live_data(env):
+    import os
+    import time
+    import httpx
+    from ragent.bootstrap import demo_id
+    from ragent.config import Settings
+    from ragent.indexes import Chunk, SearchIndexes
+    from ragent.ingestion.documents import chunks_cache_key
+    from ragent.ingestion.gc import reconcile_and_prune
+
+    # 1. Verify SearchIndexes.list_versions scrolls across pages.
+    scroll_pages = [
+        {"result": {"points": [{"payload": {"tenant_id": "t1", "version_id": "v1"}}], "next_page_offset": "p2"}},
+        {"result": {"points": [{"payload": {"tenant_id": "t1", "version_id": "v2"}}], "next_page_offset": None}},
+    ]
+    indexes = SearchIndexes(Settings(), 2)
+    with httpx.Client(
+        base_url="http://qdrant",
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, json=scroll_pages.pop(0))),
+    ) as client:
+        indexes.vectors = client
+        assert indexes.list_versions() == {("t1", "v1"), ("t1", "v2")}
+
+    # 2. Create one live document (must be preserved completely).
+    live = env.client.post(
+        "/v1/documents",
+        headers=env.auth("alice"),
+        files={"file": ("live.txt", b"Active document kept by GC.", "text/plain")},
+    ).raise_for_status().json()
+    assert env.process()
+
+    with env.db() as db:
+        live_key = db.get(DocumentVersion, live["version_id"]).object_key
+
+    # 3. Seed: one old terminal job (>30d), one stale orphan S3 file (>24h), one fresh orphan S3 file (<24h),
+    #    and one orphan Qdrant chunk belonging to a vanished version.
+    tenant_id = demo_id("tenant", "alpha")
+    with env.db.begin() as db:
+        db.add(Job(
+            tenant_id=tenant_id, kind="ingest", target_id="old-version-id",
+            status="succeeded", available_at=utcnow() - timedelta(days=45),
+        ))
+
+    stale_orphan = env.services.storage.path / f"{tenant_id}/orphan/old-file"
+    stale_orphan.parent.mkdir(parents=True, exist_ok=True)
+    stale_orphan.write_bytes(b"stale orphan")
+    old_mtime = time.time() - 48 * 3600
+    os.utime(stale_orphan, (old_mtime, old_mtime))
+
+    fresh_orphan = env.services.storage.path / f"{tenant_id}/orphan/fresh-file"
+    fresh_orphan.write_bytes(b"in-flight upload within grace period")
+
+    orphan_chunk = Chunk("orphan-pt", tenant_id, "vanished-version", "stale vector", None)
+    env.services.indexes.write([orphan_chunk], [[0.1] * 32])
+
+    # 4. Dry-run reports counts without deleting anything.
+    dry = reconcile_and_prune(env.services, dry_run=True, job_retention_days=30, orphan_grace_hours=24)
+    assert (dry.pruned_jobs, dry.pruned_s3_objects, dry.pruned_qdrant_versions, dry.dry_run) == (1, 1, 1, True)
+    assert stale_orphan.exists() and "orphan-pt" in env.services.indexes.by_vector
+
+    # 5. Real run deletes only stale/orphaned records and preserves live & fresh data.
+    applied = reconcile_and_prune(env.services, dry_run=False, job_retention_days=30, orphan_grace_hours=24)
+    assert (applied.pruned_jobs, applied.pruned_s3_objects, applied.pruned_qdrant_versions, applied.dry_run) == (1, 1, 1, False)
+    assert not stale_orphan.exists()
+    assert fresh_orphan.exists()
+    assert (env.services.storage.path / live_key).exists()
+    assert (env.services.storage.path / chunks_cache_key(live_key)).exists()
+    assert "orphan-pt" not in env.services.indexes.by_vector
+    assert any(c.version_id == live["version_id"] for c in env.services.indexes.by_vector.values())
+    with env.db() as db:
+        remaining_jobs = list(db.scalars(select(Job)))
+        assert all(j.target_id != "old-version-id" for j in remaining_jobs)
+        assert any(j.target_id == live["version_id"] for j in remaining_jobs)

@@ -46,10 +46,12 @@ class Member(Base):
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = (UniqueConstraint("tenant_id", "owner_id", "idempotency_key", name="uq_documents_idempotency"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
     owner_id: Mapped[str] = mapped_column(ForeignKey("members.id"))
     title: Mapped[str] = mapped_column(String(255))
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
     active_version_id: Mapped[str | None] = mapped_column(String(36))
     latest_version_id: Mapped[str | None] = mapped_column(String(36))
     deleted: Mapped[bool] = mapped_column(default=False)
@@ -76,7 +78,11 @@ class DocumentVersion(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
-    __table_args__ = (Index("ix_jobs_poll", "status", "available_at", "id"),)
+    __table_args__ = (
+        Index("ix_jobs_poll", "status", "available_at", "id"),
+        Index("ix_jobs_target_lookup", "kind", "target_id", "status", "available_at"),
+        Index("ix_jobs_running_lease", "status", "locked_until"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
     kind: Mapped[str] = mapped_column(String(24))

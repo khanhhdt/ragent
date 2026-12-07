@@ -2,13 +2,15 @@ from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile
-from sqlalchemy import select
+from fastapi import APIRouter, File, Header, HTTPException, Response, UploadFile
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ragent.contracts import ACLRequest, DocumentAccepted, JobAccepted
 from ragent.ingestion.documents import InvalidDocument, upload_metadata
-from ragent.ingestion.persistence import retire_document, save_document
+from ragent.ingestion.persistence import IdempotencyConflict, retire_document, save_document
 from ragent.jobs import enqueue
 from ragent.models import Document, DocumentGrant, DocumentVersion, Job, Member, SourceDocument
 from ragent.security import permitted_versions, readable_documents
@@ -38,11 +40,24 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             raise HTTPException(409, "Document is managed by its source connector")
         return doc
 
-    def save_upload(db: Session, member: Member, upload: UploadFile, doc: Document | None):
+    def read_bounded_upload(upload: UploadFile, maximum: int, chunk_size: int = 262_144) -> bytes:
+        buffer = bytearray()
+        while chunk := upload.file.read(chunk_size):
+            if len(buffer) + len(chunk) > maximum:
+                raise HTTPException(413, "Upload exceeds the configured size limit")
+            buffer.extend(chunk)
+        return bytes(buffer)
+
+    def save_upload(
+        db: Session, member: Member, upload: UploadFile, doc: Document | None, *, idempotency_key: str | None = None,
+    ):
         throttle(member, "upload", settings.upload_limit_per_minute)
-        content = upload.file.read(settings.max_upload_bytes + 1)
-        if len(content) > settings.max_upload_bytes:
-            raise HTTPException(413, "Upload exceeds the configured size limit")
+        normalized_key = idempotency_key.strip() if idempotency_key else None
+        if normalized_key == "":
+            normalized_key = None
+        if normalized_key and len(normalized_key) > 128:
+            raise HTTPException(422, "Idempotency-Key exceeds maximum length")
+        content = read_bounded_upload(upload, settings.max_upload_bytes)
         try:
             filename, media_type, checksum = upload_metadata(
                 upload.filename or "", content, settings.max_upload_bytes,
@@ -50,45 +65,120 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         except InvalidDocument as error:
             raise HTTPException(422, str(error)) from None
 
-        doc, version = save_document(db, services, member, filename, media_type, checksum, content, doc)
-        db.commit()
+        try:
+            doc, version = save_document(
+                db, services, member, filename, media_type, checksum, content, doc,
+                idempotency_key=normalized_key,
+            )
+            db.commit()
+        except IdempotencyConflict as error:
+            db.rollback()
+            raise HTTPException(409, str(error)) from None
+        except IntegrityError:
+            db.rollback()
+            if doc is None and normalized_key:
+                existing = db.scalar(select(Document).where(
+                    Document.tenant_id == member.tenant_id,
+                    Document.owner_id == member.id,
+                    Document.idempotency_key == normalized_key,
+                ))
+                if existing and not existing.deleted:
+                    matched = db.scalar(select(DocumentVersion).where(
+                        DocumentVersion.document_id == existing.id, DocumentVersion.content_hash == checksum,
+                    ))
+                    if matched:
+                        return DocumentAccepted(id=existing.id, version_id=matched.id, status=matched.status)
+                raise HTTPException(409, "Idempotency-Key already used with different content") from None
+            raise
         return DocumentAccepted(id=doc.id, version_id=version.id, status=version.status)
 
     @router.post("/v1/documents", status_code=202, response_model=DocumentAccepted)
-    def upload_document(db: DB, member: Actor, file: Annotated[UploadFile, File()]):
-        return save_upload(db, member, file, None)
+    def upload_document(
+        db: DB,
+        member: Actor,
+        file: Annotated[UploadFile, File()],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ):
+        return save_upload(db, member, file, None, idempotency_key=idempotency_key)
 
     @router.post("/v1/documents/{doc_id}/versions", status_code=202, response_model=DocumentAccepted)
     def upload_version(doc_id: UUID, db: DB, member: Actor, file: Annotated[UploadFile, File()]):
         return save_upload(db, member, file, mutable_document(db, member, doc_id))
 
-    def document_status(db: Session, doc: Document, member: Member):
-        latest = db.get(DocumentVersion, doc.latest_version_id) if doc.latest_version_id else None
-        can_manage = member.role == "admin" or member.id == doc.owner_id
-        result = {
-            "id": doc.id, "title": doc.title, "active_version_id": doc.active_version_id,
-            "latest_version_id": doc.latest_version_id, "status": latest.status if latest else "queued",
-            "can_manage": can_manage,
-        }
-        if can_manage:
-            if latest and latest.status == "failed":
-                result["error"] = db.scalar(select(Job.error).where(
-                    Job.tenant_id == member.tenant_id, Job.kind == "ingest", Job.target_id == latest.id,
+    def document_statuses(db: Session, docs: list[Document], member: Member):
+        if not docs:
+            return []
+        version_ids = [doc.latest_version_id for doc in docs if doc.latest_version_id]
+        versions = {
+            version.id: version
+            for version in db.scalars(select(DocumentVersion).where(DocumentVersion.id.in_(version_ids)))
+        } if version_ids else {}
+
+        manageable_ids = [doc.id for doc in docs if member.role == "admin" or member.id == doc.owner_id]
+        grants_by_doc: dict[str, list[DocumentGrant]] = {doc_id: [] for doc_id in manageable_ids}
+        if manageable_ids:
+            for grant in db.scalars(select(DocumentGrant).where(DocumentGrant.document_id.in_(manageable_ids))):
+                grants_by_doc[grant.document_id].append(grant)
+
+        failed_version_ids = [
+            doc.latest_version_id
+            for doc in docs
+            if (member.role == "admin" or member.id == doc.owner_id)
+            and doc.latest_version_id
+            and (version := versions.get(doc.latest_version_id)) is not None
+            and version.status == "failed"
+        ]
+        errors_by_version: dict[str, str | None] = {}
+        if failed_version_ids:
+            rows = db.execute(
+                select(Job.target_id, Job.error)
+                .where(
+                    Job.tenant_id == member.tenant_id,
+                    Job.kind == "ingest",
+                    Job.target_id.in_(failed_version_ids),
                     Job.status == "failed",
-                ).order_by(Job.available_at.desc()).limit(1))
-            grants = list(db.scalars(select(DocumentGrant).where(DocumentGrant.document_id == doc.id)))
-            result["acl"] = {
-                "members": [grant.grantee for grant in grants if grant.kind == "member"],
-                "departments": [grant.grantee for grant in grants if grant.kind == "department"],
+                )
+                .order_by(Job.available_at.desc())
+            )
+            for target_id, error in rows:
+                errors_by_version.setdefault(target_id, error)
+
+        results = []
+        for doc in docs:
+            latest = versions.get(doc.latest_version_id) if doc.latest_version_id else None
+            can_manage = member.role == "admin" or member.id == doc.owner_id
+            item = {
+                "id": doc.id, "title": doc.title, "active_version_id": doc.active_version_id,
+                "latest_version_id": doc.latest_version_id, "status": latest.status if latest else "queued",
+                "can_manage": can_manage,
             }
-        return result
+            if can_manage:
+                if latest and latest.status == "failed":
+                    item["error"] = errors_by_version.get(latest.id)
+                grants = grants_by_doc.get(doc.id, [])
+                item["acl"] = {
+                    "members": [grant.grantee for grant in grants if grant.kind == "member"],
+                    "departments": [grant.grantee for grant in grants if grant.kind == "department"],
+                }
+            results.append(item)
+        return results
+
+    def document_status(db: Session, doc: Document, member: Member):
+        return document_statuses(db, [doc], member)[0]
 
     @router.get("/v1/documents")
-    def list_documents(db: DB, member: Actor, offset: int = 0):
-        documents = db.scalars(select(Document).where(*readable_documents(member)).order_by(
+    def list_documents(db: DB, member: Actor, response: Response, offset: int = 0, limit: int = 100):
+        page_offset = max(0, offset)
+        page_limit = min(200, max(1, limit))
+        criteria = readable_documents(member)
+        total = db.scalar(select(func.count()).select_from(Document).where(*criteria)) or 0
+        documents = list(db.scalars(select(Document).where(*criteria).order_by(
             Document.title, Document.id
-        ).offset(max(0, offset)).limit(100))
-        return [document_status(db, doc, member) for doc in documents]
+        ).offset(page_offset).limit(page_limit)))
+        response.headers["X-Total-Count"] = str(total)
+        if page_offset + len(documents) < total:
+            response.headers["X-Next-Offset"] = str(page_offset + len(documents))
+        return document_statuses(db, documents, member)
 
     @router.get("/v1/documents/{doc_id}/status")
     def status_document(doc_id: UUID, db: DB, member: Actor):
@@ -128,12 +218,11 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         version = db.get(DocumentVersion, str(version_id))
         if not version or version.document_id != doc.id or version.status not in {"ready", "archived"}:
             raise HTTPException(404, "Version not found")
-        content = services.storage.read(version.object_key)
         if not permitted_versions(db, member, [version.id]):
             raise HTTPException(404, "Version not found")
         filename = quote(version.filename, safe="")
         media_type = "application/octet-stream" if version.media_type == "text/html" else version.media_type
-        return Response(content, media_type=media_type, headers={
+        return StreamingResponse(services.storage.stream(version.object_key), media_type=media_type, headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
         })
 

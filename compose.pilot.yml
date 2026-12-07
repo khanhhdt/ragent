@@ -146,12 +146,19 @@ services:
     <<: *app
     networks: [default, inference]
     command: ["python", "-m", "ragent.worker"]
+    restart: unless-stopped
+    stop_grace_period: 60s
     depends_on:
       api:
         condition: service_healthy
       sandbox:
         condition: service_started
         required: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 
   web:
     image: ${RAGENT_WEB_IMAGE:-ragent/web:pilot}

@@ -8,6 +8,10 @@ from ragent.models import Document, DocumentVersion, new_id
 logger = logging.getLogger("ragent")
 
 
+class IdempotencyConflict(ValueError):
+    pass
+
+
 def _register_s3_rollback_cleanup(db, storage, object_key: str):
     pending = db.info.setdefault("pending_s3_uploads", [])
     pending.append((storage, object_key))
@@ -31,9 +35,28 @@ def _register_s3_rollback_cleanup(db, storage, object_key: str):
     event.listen(db, "after_rollback", _on_rollback)
 
 
-def save_document(db, services, member, filename, media_type, checksum, content, doc=None):
+def save_document(
+    db, services, member, filename, media_type, checksum, content, doc=None, *, idempotency_key: str | None = None,
+):
+    if doc is None and idempotency_key:
+        existing = db.scalar(select(Document).where(
+            Document.tenant_id == member.tenant_id,
+            Document.owner_id == member.id,
+            Document.idempotency_key == idempotency_key,
+        ).with_for_update())
+        if existing is not None:
+            if existing.deleted:
+                raise IdempotencyConflict("Idempotency-Key belongs to a deleted document")
+            matched = db.scalar(select(DocumentVersion).where(
+                DocumentVersion.document_id == existing.id, DocumentVersion.content_hash == checksum,
+            ))
+            if not matched:
+                raise IdempotencyConflict("Idempotency-Key already used with different content")
+            return existing, matched
     if doc is None:
-        doc = Document(tenant_id=member.tenant_id, owner_id=member.id, title=filename)
+        doc = Document(
+            tenant_id=member.tenant_id, owner_id=member.id, title=filename, idempotency_key=idempotency_key,
+        )
         db.add(doc)
         db.flush()
     version = db.scalar(select(DocumentVersion).where(

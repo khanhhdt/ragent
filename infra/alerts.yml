@@ -35,3 +35,10 @@ groups:
           severity: warning
         annotations:
           summary: Latest hybrid evaluation fell below a quality target
+      - alert: RagentIngestStuck
+        expr: ragent_jobs_expired_leases > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: One or more running jobs have exceeded their worker lease

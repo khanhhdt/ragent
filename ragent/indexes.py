@@ -185,6 +185,28 @@ class SearchIndexes:
             "filter": self._vector_filter(tenant_id, version_ids)
         }).raise_for_status()
 
+    def list_versions(self) -> set[tuple[str, str]]:
+        versions: set[tuple[str, str]] = set()
+        offset = None
+        while True:
+            body: dict = {"limit": 500, "with_vector": False, "with_payload": ["tenant_id", "version_id"]}
+            if offset is not None:
+                body["offset"] = offset
+            response = self.vectors.post(f"{self.collection}/points/scroll", json=body)
+            if response.status_code == 404:
+                return set()
+            result = response.raise_for_status().json()["result"]
+            for point in result.get("points", ()):
+                payload = point.get("payload") or {}
+                tenant_id = payload.get("tenant_id")
+                version_id = payload.get("version_id")
+                if tenant_id and version_id:
+                    versions.add((tenant_id, version_id))
+            offset = result.get("next_page_offset")
+            if offset is None:
+                break
+        return versions
+
     def vector(self, tenant_id: str, version_ids: list[str], vector: list[float], limit: int) -> list[Chunk]:
         return self._query(tenant_id, version_ids, vector, "dense", limit)
 

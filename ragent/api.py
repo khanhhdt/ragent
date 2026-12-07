@@ -17,7 +17,7 @@ from ragent.agent.routes import create_router as create_agent_router
 from ragent.config import Settings
 from ragent.gateway import GatewayUnavailable
 from ragent.ingestion.routes import create_router as create_ingestion_router
-from ragent.models import Job, Member
+from ragent.models import Job, Member, utcnow
 from ragent.observability import HTTP_REQUESTS, operation, setup_tracing
 from ragent.rag.retrieval import ProviderForbidden, RetrievalUnavailable
 from ragent.rag.routes import create_router as create_rag_router
@@ -98,12 +98,19 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     @app.get("/metrics", include_in_schema=False)
     def metrics(db: DB):
         backlog = db.execute(select(Job.kind, Job.status, func.count()).group_by(Job.kind, Job.status))
+        expired_leases = db.scalar(
+            select(func.count())
+            .select_from(Job)
+            .where(Job.status == "running", Job.locked_until.is_not(None), Job.locked_until <= utcnow())
+        ) or 0
         job_metrics = ["# TYPE ragent_jobs gauge"]
         job_metrics.extend(
             f'ragent_jobs{{kind="{kind}",status="{status}"}} {count}'
             for kind, status, count in backlog if kind in {"ingest", "delete", "purchase", "workflow", "evaluate"}
-            and status in {"queued", "failed", "succeeded"}
+            and status in {"queued", "running", "failed", "succeeded"}
         )
+        job_metrics.append("# TYPE ragent_jobs_expired_leases gauge")
+        job_metrics.append(f"ragent_jobs_expired_leases {expired_leases}")
         payload = generate_latest() + ("\n".join(job_metrics) + "\n").encode()
         return Response(payload, headers={"Content-Type": CONTENT_TYPE_LATEST})
 

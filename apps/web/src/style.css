@@ -86,6 +86,8 @@ input[type=file], .sr-only { position: absolute; width: 1px; height: 1px; paddin
 .state { display: inline-block; width: max-content; padding: 3px 8px; background: #eeefe6;
   color: #5f5733; font-size: .74rem; font-weight: 600; border-radius: 12px; white-space: nowrap; }
 .state.ready, .state.succeeded, .state.approved { color: #216947; background: #e2f1e5; }
+.state.processing { color: #1d4f7a; background: #e3eff8; }
+.state.archived { color: #52615a; background: #e8ece8; }
 .state.failed, .state.denied, .state.rejected { color: #8d3533; background: #f6e9e8; }
 .acl-form { display: flex; gap: 8px; align-items: end; padding-top: 14px; }
 .acl-form label { flex: 1; min-width: 120px; font-size: .85rem; }

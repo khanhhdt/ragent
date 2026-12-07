@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
 import boto3
@@ -42,8 +43,28 @@ class S3Storage:
         finally:
             body.close()
 
+    def stream(self, key: str, chunk_size: int = 262_144):
+        body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
+
+        def _chunks():
+            try:
+                yield from body.iter_chunks(chunk_size=chunk_size)
+            finally:
+                body.close()
+
+        return _chunks()
+
     def delete(self, key: str):
         self.client.delete_object(Bucket=self.bucket, Key=key)
+
+    def list_objects(self):
+        paginator = self.client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=self.bucket):
+            for obj in page.get("Contents", ()):
+                modified = obj["LastModified"]
+                if modified.tzinfo is None:
+                    modified = modified.replace(tzinfo=timezone.utc)
+                yield obj["Key"], modified.astimezone(timezone.utc)
 
 
 class LocalStorage:
@@ -60,5 +81,26 @@ class LocalStorage:
     def read(self, key: str) -> bytes:
         return (self.path / key).read_bytes()
 
+    def stream(self, key: str, chunk_size: int = 262_144):
+        handle = (self.path / key).open("rb")
+
+        def _chunks():
+            try:
+                while chunk := handle.read(chunk_size):
+                    yield chunk
+            finally:
+                handle.close()
+
+        return _chunks()
+
     def delete(self, key: str):
         (self.path / key).unlink(missing_ok=True)
+
+    def list_objects(self):
+        if not self.path.exists():
+            return
+        for item in self.path.rglob("*"):
+            if item.is_file():
+                key = str(item.relative_to(self.path)).replace("\\", "/")
+                modified = datetime.fromtimestamp(item.stat().st_mtime, tz=timezone.utc)
+                yield key, modified

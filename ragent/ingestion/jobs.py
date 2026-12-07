@@ -91,6 +91,13 @@ def ingest_detached(services, job_id: str, tenant_id: str, target_id: str, attem
     cleanup_written = False
     superseded_active_id = None
     with services.sessions.begin() as db:
+        job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
+        if not job or job.status != "running" or job.attempts != attempts:
+            logger.warning(
+                "ingest_fence_lost job_id=%s target_id=%s expected_attempt=%s actual_status=%s actual_attempt=%s",
+                job_id, target_id, attempts, getattr(job, "status", None), getattr(job, "attempts", None),
+            )
+            return
         doc = db.scalar(
             select(Document)
             .where(Document.id == doc_id, Document.tenant_id == tenant_id)
@@ -98,7 +105,6 @@ def ingest_detached(services, job_id: str, tenant_id: str, target_id: str, attem
             .execution_options(populate_existing=True)
         )
         version = db.get(DocumentVersion, target_id)
-        job = db.get(Job, job_id)
         if not doc or doc.deleted:
             cleanup_written = True
         elif target_id != doc.latest_version_id:
@@ -115,10 +121,9 @@ def ingest_detached(services, job_id: str, tenant_id: str, target_id: str, attem
             if version:
                 version.status = "ready"
             doc.active_version_id = target_id
-        if job:
-            job.status = "succeeded"
-            job.locked_until = None
-            job.error = None
+        job.status = "succeeded"
+        job.locked_until = None
+        job.error = None
 
     if cleanup_written:
         _cleanup_index_best_effort(services, tenant_id, target_id)

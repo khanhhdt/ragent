@@ -57,7 +57,8 @@ class Settings(BaseSettings):
     enabled_workflows: list[str] = Field(default_factory=lambda: ["purchase", "it-ticket"])
     worker_kinds: list[str] = Field(default_factory=list)
     approval_ttl_seconds: int = Field(86_400, gt=0)
-    job_lease_seconds: int = Field(900, gt=0)
+    job_lease_seconds: int = Field(180, gt=0)
+    job_heartbeat_seconds: float = Field(45.0, gt=0)
     eval_dataset_dir: str = "/app/evaluation"
     otel_endpoint: str = ""
 
