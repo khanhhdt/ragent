@@ -1,0 +1,185 @@
+import { useEffect, useState } from "react";
+import { Code2, FlaskConical, Play } from "lucide-react";
+import { api, json } from "@/lib/api";
+import type { Evaluation } from "@/lib/types";
+import { errorMessage } from "@/lib/utils";
+import { Badge, StatusBadge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { EmptyState, ErrorAlert, Spinner } from "@/components/ui/empty";
+import { useToast } from "@/components/ui/toast";
+
+const metricLabels: Record<string, string> = {
+  recall_at_10: "Recall@10",
+  mrr_at_10: "MRR@10",
+  ndcg_at_10: "nDCG@10",
+  answer_coverage: "Độ phủ trả lời",
+  reference_match: "Khớp đáp án",
+  citation_accuracy: "Chính xác trích dẫn",
+  abstention_accuracy: "Từ chối đúng",
+};
+
+export function EvalPage() {
+  const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [showRawJson, setShowRawJson] = useState(false);
+  const toast = useToast();
+
+  useEffect(() => {
+    if (!evaluation || (evaluation.status !== "queued" && evaluation.status !== "running")) return;
+    const timer = setInterval(() => {
+      void api<Evaluation>(`/v1/evaluations/${evaluation.id}`)
+        .then(setEvaluation)
+        .catch((e) => setError(errorMessage(e)));
+    }, 2200);
+    return () => clearInterval(timer);
+  }, [evaluation?.id, evaluation?.status]);
+
+  async function startEvaluation() {
+    setBusy(true);
+    setError("");
+    try {
+      const started = await api<Evaluation>("/v1/evaluations", json("POST", { dataset: "golden-v1" }));
+      setEvaluation(started);
+      toast.info("Đã khởi chạy phiên đánh giá Golden Dataset v1.");
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const variants = evaluation?.result?.variants ? Object.entries(evaluation.result.variants) : [];
+  const allMetricKeys = Array.from(
+    new Set(variants.flatMap(([, variant]) => Object.keys(variant.metrics || {}))),
+  );
+
+  return (
+    <div className="space-y-5">
+      <Card className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold">Golden Dataset v1</h2>
+            <Badge variant="outline">Việt – Anh</Badge>
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Đo lường Recall@10, MRR@10, nDCG@10, độ chính xác trích dẫn và tỷ lệ từ chối đúng khi thiếu bằng chứng.
+          </p>
+        </div>
+        <Button
+          size="lg"
+          disabled={busy || evaluation?.status === "queued" || evaluation?.status === "running"}
+          onClick={() => void startEvaluation()}
+        >
+          {busy || evaluation?.status === "queued" || evaluation?.status === "running" ? (
+            <Spinner />
+          ) : (
+            <Play className="h-4 w-4" />
+          )}
+          Chạy đánh giá
+        </Button>
+      </Card>
+
+      <ErrorAlert error={error} />
+
+      {!evaluation ? (
+        <EmptyState
+          icon={<FlaskConical className="h-5 w-5" />}
+          title="Chưa có phiên đánh giá trong phiên này"
+          description="Nhấn “Chạy đánh giá” để kiểm chứng chất lượng truy xuất (BM25, Vector, Hybrid, Rerank) trên tập chuẩn."
+        />
+      ) : (
+        <div className="space-y-4">
+          <Card className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <StatusBadge value={evaluation.status} />
+                {evaluation.result?.dataset_version && (
+                  <Badge variant="secondary">Bộ dữ liệu: {evaluation.result.dataset_version}</Badge>
+                )}
+                {typeof evaluation.result?.cases === "number" && (
+                  <Badge variant="outline">{evaluation.result.cases} câu hỏi</Badge>
+                )}
+                {evaluation.result?.configuration?.embedder && (
+                  <Badge variant="outline">
+                    Embedder: {String(evaluation.result.configuration.embedder)}
+                  </Badge>
+                )}
+              </div>
+              {evaluation.result && (
+                <Button variant="ghost" size="sm" onClick={() => setShowRawJson((v) => !v)}>
+                  <Code2 className="h-4 w-4" /> {showRawJson ? "Ẩn JSON" : "Xem JSON gốc"}
+                </Button>
+              )}
+            </div>
+
+            {variants.length > 0 && (
+              <div className="mt-5 overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border bg-muted/40 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <tr>
+                      <th className="px-3.5 py-2.5">Phương pháp</th>
+                      {allMetricKeys.map((key) => (
+                        <th key={key} className="px-3.5 py-2.5">
+                          {metricLabels[key] || key}
+                        </th>
+                      ))}
+                      <th className="px-3.5 py-2.5 text-right">Lỗi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {variants.map(([mode, variant]) => (
+                      <tr key={mode} className="hover:bg-muted/25">
+                        <td className="px-3.5 py-3 font-medium">
+                          <Badge variant={mode.startsWith("hybrid") ? "default" : "secondary"}>
+                            {mode}
+                          </Badge>
+                        </td>
+                        {allMetricKeys.map((key) => {
+                          const score = variant.metrics?.[key];
+                          if (typeof score !== "number") {
+                            return (
+                              <td key={key} className="px-3.5 py-3 text-muted-foreground">
+                                —
+                              </td>
+                            );
+                          }
+                          const pct = Math.round(score * 100);
+                          return (
+                            <td key={key} className="px-3.5 py-3">
+                              <div className="flex items-center gap-2">
+                                <span className="w-11 font-mono text-xs font-semibold">{pct}%</span>
+                                <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">
+                                  <div
+                                    className="h-full rounded-full bg-primary"
+                                    style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </td>
+                          );
+                        })}
+                        <td className="px-3.5 py-3 text-right">
+                          <Badge variant={variant.failures?.length ? "warning" : "success"}>
+                            {variant.failures?.length || 0}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {showRawJson && evaluation.result && (
+              <pre className="mt-4 max-h-[420px] overflow-auto rounded-lg border border-border bg-muted/40 p-4 text-xs">
+                {JSON.stringify(evaluation.result, null, 2)}
+              </pre>
+            )}
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}

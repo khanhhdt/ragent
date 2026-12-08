@@ -1,7 +1,7 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -46,15 +46,28 @@ class Member(Base):
 
 class Document(Base):
     __tablename__ = "documents"
-    __table_args__ = (UniqueConstraint("tenant_id", "owner_id", "idempotency_key", name="uq_documents_idempotency"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "owner_id", "idempotency_key", name="uq_documents_idempotency"),
+        Index("ix_documents_tenant_category", "tenant_id", "category"),
+        Index("ix_documents_tenant_effective_date", "tenant_id", "effective_date"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
     owner_id: Mapped[str] = mapped_column(ForeignKey("members.id"))
     title: Mapped[str] = mapped_column(String(255))
+    category: Mapped[str | None] = mapped_column(String(64))
+    effective_date: Mapped[date | None] = mapped_column(Date)
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
     active_version_id: Mapped[str | None] = mapped_column(String(36))
     latest_version_id: Mapped[str | None] = mapped_column(String(36))
     deleted: Mapped[bool] = mapped_column(default=False)
+
+
+class DocumentTag(Base):
+    __tablename__ = "document_tags"
+    __table_args__ = (Index("ix_document_tags_tag", "tag"),)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id"), primary_key=True)
+    tag: Mapped[str] = mapped_column(String(64), primary_key=True)
 
 
 class DocumentGrant(Base):

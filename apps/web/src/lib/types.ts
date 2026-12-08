@@ -1,0 +1,172 @@
+export type Tab = "ask" | "docs" | "agent" | "approval" | "eval";
+
+export type Profile = {
+  id: string;
+  tenant_id: string;
+  role: string;
+  department: string;
+  model: string;
+  features: { rag: boolean; agent: boolean };
+};
+
+export type Citation = {
+  document_id?: string;
+  version_id?: string;
+  title: string;
+  page: number | null;
+  page_end?: number | null;
+  headings?: string[];
+  quote: string;
+  url: string;
+  chunk_id: string;
+};
+
+export type Answer = {
+  status: string;
+  answer: string;
+  citations: Citation[];
+  conversation_id: string;
+  model?: string;
+};
+
+export type ChatTurn = {
+  question: string;
+  response: Answer;
+};
+
+export type ConversationSummary = {
+  id: string;
+  title: string;
+  message_count: number;
+  updated_at: string;
+};
+
+export type Hit = {
+  document_id: string;
+  version_id: string;
+  chunk_id: string;
+  title: string;
+  page: number | null;
+  page_end?: number | null;
+  headings?: string[];
+  score?: number | null;
+  text: string;
+};
+
+export type SourceSelection = {
+  title: string;
+  url: string;
+  page: number | null;
+  page_end?: number | null;
+  headings?: string[];
+  quote: string;
+  score?: number | null;
+};
+
+export type ACL = {
+  members: string[];
+  departments: string[];
+};
+
+export type DirectoryMember = {
+  id: string;
+  subject: string;
+  department: string;
+  role: string;
+};
+
+export type TenantDirectory = {
+  departments: string[];
+  members: DirectoryMember[];
+};
+
+export type DocumentRow = {
+  id: string;
+  title: string;
+  status: string;
+  active_version_id: string | null;
+  latest_version_id?: string | null;
+  can_manage: boolean;
+  media_type?: string | null;
+  source_id?: string | null;
+  category?: string | null;
+  tags?: string[];
+  effective_date?: string | null;
+  acl?: ACL;
+  error?: string;
+};
+
+export type Facets = {
+  categories: string[];
+  tags: string[];
+  departments: string[];
+  source_ids: string[];
+  media_types: string[];
+};
+
+export type QueryFilters = {
+  document_ids?: string[];
+  categories?: string[];
+  tags?: string[];
+  tags_match?: "any" | "all";
+  departments?: string[];
+  source_ids?: string[];
+  media_types?: string[];
+  effective_from?: string;
+  effective_to?: string;
+};
+
+export type Proposal = {
+  sku: string;
+  quantity: number;
+  inventory: { unit_price_cents: number; currency: string; on_hand?: number };
+};
+
+export type WorkflowOption = {
+  id: string;
+  version?: number;
+  title: string;
+};
+
+export type Run = {
+  id: string;
+  status: string;
+  request: string;
+  workflow_id?: string;
+  workflow_version?: number;
+  proposal: Proposal | { summary: string } | null;
+  approval: {
+    id: string;
+    proposal_hash: string;
+    action_key?: string;
+    expires_at?: string;
+    decision: string | null;
+  } | null;
+  result: { order_id?: string; ticket_id?: string; code?: string; error?: string } | null;
+  knowledge?: { title: string; url: string }[];
+};
+
+export type EvaluationVariant = {
+  metrics: Record<string, number>;
+  denominators?: Record<string, number>;
+  failures?: { id: string; type: string; language?: string }[];
+};
+
+export type EvaluationResult = {
+  dataset_version?: string;
+  split?: string;
+  cases?: number;
+  configuration?: Record<string, string | number | null>;
+  variants?: Record<string, EvaluationVariant>;
+};
+
+export type Evaluation = {
+  id: string;
+  dataset?: string;
+  status: string;
+  result?: EvaluationResult;
+};
+
+export type StreamStatus =
+  | { stage: "retrieving" }
+  | { stage: "generating"; candidates: number };

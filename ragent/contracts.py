@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+from datetime import date
 from typing import Literal
 from uuid import UUID
 
@@ -6,19 +8,79 @@ from typing_extensions import Annotated
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 Department = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+SourceId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+MediaType = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 SKU = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9-]{1,32}$")]
+
+
+def normalize_category(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().casefold()
+    return cleaned or None
+
+
+def normalize_tags(values: Iterable[str] | None) -> list[str]:
+    if not values:
+        return []
+    return sorted({value.strip().casefold() for value in values if value and value.strip()})
+
+
+class MetadataFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    document_ids: list[UUID] | None = Field(default=None, max_length=100)
+    source_ids: list[SourceId] | None = Field(default=None, max_length=50)
+    media_types: list[MediaType] | None = Field(default=None, max_length=20)
+    departments: list[Department] | None = Field(default=None, max_length=50)
+    categories: list[Category] | None = Field(default=None, max_length=50)
+    tags: list[Tag] | None = Field(default=None, max_length=50)
+    tags_match: Literal["any", "all"] = "any"
+    effective_from: date | None = None
+    effective_to: date | None = None
+
+    @model_validator(mode="after")
+    def validate_dates(self):
+        if self.effective_from and self.effective_to and self.effective_from > self.effective_to:
+            raise ValueError("effective_from must be on or before effective_to")
+        return self
+
+    def has_conditions(self) -> bool:
+        return any(
+            value is not None
+            for value in (
+                self.document_ids,
+                self.source_ids,
+                self.media_types,
+                self.departments,
+                self.categories,
+                self.tags,
+                self.effective_from,
+                self.effective_to,
+            )
+        )
+
+
+class DocumentMetadataRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    category: Category | None = None
+    tags: list[Tag] = Field(default_factory=list, max_length=50)
+    effective_date: date | None = None
 
 
 class SearchRequest(BaseModel):
     query: Text
     limit: int = Field(10, ge=1, le=20)
     document_ids: list[UUID] | None = Field(default=None, max_length=100)
+    filters: MetadataFilter | None = None
 
 
 class ChatRequest(BaseModel):
     question: Text
     conversation_id: UUID | None = None
     document_ids: list[UUID] | None = Field(default=None, max_length=100)
+    filters: MetadataFilter | None = None
 
 
 class Citation(BaseModel):

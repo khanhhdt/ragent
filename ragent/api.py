@@ -133,6 +133,19 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             ).order_by(Member.department, Member.subject))
         ]
 
+    @app.get("/v1/directory")
+    def directory(db: DB, member: Actor):
+        rows = list(db.scalars(select(Member).where(
+            Member.tenant_id == member.tenant_id, Member.active.is_(True)
+        ).order_by(Member.department, Member.subject)))
+        return {
+            "departments": sorted({item.department for item in rows if item.department}),
+            "members": [
+                {"id": item.id, "subject": item.subject, "department": item.department, "role": item.role}
+                for item in rows
+            ],
+        }
+
     if settings.rag_enabled:
         app.include_router(create_ingestion_router(settings, services, DB, Actor, throttle))
         app.include_router(create_rag_router(settings, services, DB, Actor, throttle))

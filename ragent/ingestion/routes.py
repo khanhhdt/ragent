@@ -1,19 +1,57 @@
+import json
+from datetime import date
 from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, File, Header, HTTPException, Response, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from pydantic import ValidationError
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ragent.contracts import ACLRequest, DocumentAccepted, JobAccepted
+from ragent.contracts import ACLRequest, DocumentAccepted, DocumentMetadataRequest, JobAccepted
 from ragent.ingestion.documents import InvalidDocument, upload_metadata
-from ragent.ingestion.persistence import IdempotencyConflict, retire_document, save_document
+from ragent.ingestion.persistence import IdempotencyConflict, retire_document, save_document, set_document_metadata
 from ragent.jobs import enqueue
-from ragent.models import Document, DocumentGrant, DocumentVersion, Job, Member, SourceDocument
+from ragent.models import Document, DocumentGrant, DocumentTag, DocumentVersion, Job, Member, SourceDocument
 from ragent.security import permitted_versions, readable_documents
+
+
+def _parse_upload_metadata(
+    category: str | None,
+    tags: str | None,
+    effective_date: str | None,
+) -> DocumentMetadataRequest:
+    parsed_category = category.strip() if category and category.strip() else None
+    parsed_tags: list[str] = []
+    if tags and tags.strip():
+        raw = tags.strip()
+        if raw.startswith("["):
+            try:
+                loaded = json.loads(raw)
+            except json.JSONDecodeError as error:
+                raise HTTPException(422, "Invalid tags format") from error
+            if not isinstance(loaded, list) or not all(isinstance(item, str) for item in loaded):
+                raise HTTPException(422, "Invalid tags format")
+            parsed_tags = [item.strip() for item in loaded if item.strip()]
+        else:
+            parsed_tags = [item.strip() for item in raw.split(",") if item.strip()]
+    parsed_date: date | None = None
+    if effective_date and effective_date.strip():
+        try:
+            parsed_date = date.fromisoformat(effective_date.strip())
+        except ValueError as error:
+            raise HTTPException(422, "Invalid effective_date format (expected YYYY-MM-DD)") from error
+    try:
+        return DocumentMetadataRequest(
+            category=parsed_category,
+            tags=parsed_tags,
+            effective_date=parsed_date,
+        )
+    except ValidationError as error:
+        raise HTTPException(422, "Invalid document metadata") from error
 
 
 def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
@@ -49,7 +87,13 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         return bytes(buffer)
 
     def save_upload(
-        db: Session, member: Member, upload: UploadFile, doc: Document | None, *, idempotency_key: str | None = None,
+        db: Session,
+        member: Member,
+        upload: UploadFile,
+        doc: Document | None,
+        *,
+        idempotency_key: str | None = None,
+        metadata: DocumentMetadataRequest | None = None,
     ):
         throttle(member, "upload", settings.upload_limit_per_minute)
         normalized_key = idempotency_key.strip() if idempotency_key else None
@@ -69,6 +113,9 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             doc, version = save_document(
                 db, services, member, filename, media_type, checksum, content, doc,
                 idempotency_key=normalized_key,
+                category=metadata.category if metadata else None,
+                tags=metadata.tags if metadata else None,
+                effective_date=metadata.effective_date if metadata else None,
             )
             db.commit()
         except IdempotencyConflict as error:
@@ -98,8 +145,14 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         member: Actor,
         file: Annotated[UploadFile, File()],
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        category: Annotated[str | None, Form()] = None,
+        tags: Annotated[str | None, Form()] = None,
+        effective_date: Annotated[str | None, Form()] = None,
     ):
-        return save_upload(db, member, file, None, idempotency_key=idempotency_key)
+        parsed_metadata = _parse_upload_metadata(category, tags, effective_date)
+        return save_upload(
+            db, member, file, None, idempotency_key=idempotency_key, metadata=parsed_metadata,
+        )
 
     @router.post("/v1/documents/{doc_id}/versions", status_code=202, response_model=DocumentAccepted)
     def upload_version(doc_id: UUID, db: DB, member: Actor, file: Annotated[UploadFile, File()]):
@@ -108,11 +161,34 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
     def document_statuses(db: Session, docs: list[Document], member: Member):
         if not docs:
             return []
-        version_ids = [doc.latest_version_id for doc in docs if doc.latest_version_id]
+        doc_ids = [doc.id for doc in docs]
+        version_ids = list({
+            vid for doc in docs for vid in (doc.latest_version_id, doc.active_version_id) if vid
+        })
         versions = {
             version.id: version
             for version in db.scalars(select(DocumentVersion).where(DocumentVersion.id.in_(version_ids)))
         } if version_ids else {}
+
+        tags_by_doc: dict[str, list[str]] = {doc_id: [] for doc_id in doc_ids}
+        sources_by_doc: dict[str, str] = {}
+        meta_query = union_all(
+            select(
+                literal("tag").label("kind"),
+                DocumentTag.document_id.label("document_id"),
+                DocumentTag.tag.label("value"),
+            ).where(DocumentTag.document_id.in_(doc_ids)),
+            select(
+                literal("source").label("kind"),
+                SourceDocument.document_id.label("document_id"),
+                SourceDocument.source_id.label("value"),
+            ).where(SourceDocument.tenant_id == member.tenant_id, SourceDocument.document_id.in_(doc_ids)),
+        )
+        for kind, doc_id, value in db.execute(meta_query):
+            if kind == "tag":
+                tags_by_doc[doc_id].append(value)
+            else:
+                sources_by_doc[doc_id] = value
 
         manageable_ids = [doc.id for doc in docs if member.role == "admin" or member.id == doc.owner_id]
         grants_by_doc: dict[str, list[DocumentGrant]] = {doc_id: [] for doc_id in manageable_ids}
@@ -146,11 +222,18 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         results = []
         for doc in docs:
             latest = versions.get(doc.latest_version_id) if doc.latest_version_id else None
+            active = versions.get(doc.active_version_id) if doc.active_version_id else None
+            display_version = active or latest
             can_manage = member.role == "admin" or member.id == doc.owner_id
             item = {
                 "id": doc.id, "title": doc.title, "active_version_id": doc.active_version_id,
                 "latest_version_id": doc.latest_version_id, "status": latest.status if latest else "queued",
                 "can_manage": can_manage,
+                "media_type": display_version.media_type if display_version else None,
+                "source_id": sources_by_doc.get(doc.id),
+                "category": doc.category,
+                "tags": sorted(tags_by_doc.get(doc.id, ())),
+                "effective_date": doc.effective_date.isoformat() if doc.effective_date else None,
             }
             if can_manage:
                 if latest and latest.status == "failed":
@@ -165,6 +248,46 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
 
     def document_status(db: Session, doc: Document, member: Member):
         return document_statuses(db, [doc], member)[0]
+
+    @router.get("/v1/documents/facets")
+    def document_facets(db: DB, member: Actor):
+        readable = (
+            select(Document.id, Document.active_version_id, Document.category)
+            .where(*readable_documents(member), Document.active_version_id.is_not(None))
+            .subquery()
+        )
+        categories = sorted(db.scalars(
+            select(readable.c.category).where(readable.c.category.is_not(None)).distinct()
+        ))
+        tags = sorted(db.scalars(
+            select(DocumentTag.tag)
+            .join(readable, readable.c.id == DocumentTag.document_id)
+            .distinct()
+        ))
+        departments = sorted(db.scalars(
+            select(DocumentGrant.grantee)
+            .join(readable, readable.c.id == DocumentGrant.document_id)
+            .where(DocumentGrant.kind == "department")
+            .distinct()
+        ))
+        source_ids = sorted(db.scalars(
+            select(SourceDocument.source_id)
+            .join(readable, readable.c.id == SourceDocument.document_id)
+            .where(SourceDocument.tenant_id == member.tenant_id)
+            .distinct()
+        ))
+        media_types = sorted(db.scalars(
+            select(DocumentVersion.media_type)
+            .join(readable, readable.c.active_version_id == DocumentVersion.id)
+            .distinct()
+        ))
+        return {
+            "categories": categories,
+            "tags": tags,
+            "departments": departments,
+            "source_ids": source_ids,
+            "media_types": media_types,
+        }
 
     @router.get("/v1/documents")
     def list_documents(db: DB, member: Actor, response: Response, offset: int = 0, limit: int = 100):
@@ -183,6 +306,15 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
     @router.get("/v1/documents/{doc_id}/status")
     def status_document(doc_id: UUID, db: DB, member: Actor):
         return document_status(db, visible_document(db, member, doc_id), member)
+
+    @router.patch("/v1/documents/{doc_id}/metadata")
+    def update_metadata(doc_id: UUID, payload: DocumentMetadataRequest, db: DB, member: Actor):
+        doc = mutable_document(db, member, doc_id)
+        set_document_metadata(
+            db, doc, category=payload.category, tags=payload.tags, effective_date=payload.effective_date,
+        )
+        db.commit()
+        return document_status(db, doc, member)
 
     @router.patch("/v1/documents/{doc_id}/acl")
     def update_acl(doc_id: UUID, payload: ACLRequest, db: DB, member: Actor):

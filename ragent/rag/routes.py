@@ -3,13 +3,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ragent.contracts import ChatRequest, ChatResponse, EvaluationRequest, JobAccepted, SearchHit, SearchRequest
 from ragent.gateway import GatewayUnavailable
 from ragent.jobs import enqueue
-from ragent.models import Conversation, EvaluationRun, Member, Message
+from ragent.models import Conversation, EvaluationRun, Member, Message, utc_time
 from ragent.observability import operation
 from ragent.rag.retrieval import ProviderForbidden, RetrievalUnavailable
 from ragent.security import permitted_versions
@@ -31,7 +31,9 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
     def search(payload: SearchRequest, db: DB, member: Actor):
         throttle(member, "query", settings.chat_limit_per_minute)
         doc_ids = [str(item) for item in payload.document_ids] if payload.document_ids is not None else None
-        chunks = services.rag.retrieve(db, member, payload.query, payload.limit, document_ids=doc_ids)
+        chunks = services.rag.retrieve(
+            db, member, payload.query, payload.limit, document_ids=doc_ids, filters=payload.filters,
+        )
         return services.rag.hits(db, member, chunks)
 
     def load_recent_history(db: Session, member: Member, stream: Conversation | None) -> list[tuple[str, str]]:
@@ -61,7 +63,7 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             recent_history = load_recent_history(db, member, stream)
             doc_ids = [str(item) for item in payload.document_ids] if payload.document_ids is not None else None
             answer, versions = services.rag.chat(
-                db, member, payload.question, history=recent_history, document_ids=doc_ids,
+                db, member, payload.question, history=recent_history, document_ids=doc_ids, filters=payload.filters,
             )
             if stream is None:
                 stream = Conversation(tenant_id=member.tenant_id, member_id=member.id)
@@ -99,7 +101,9 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
                     recent_history = load_recent_history(session, actor, conv)
                     effective_q = services.rag.contextualize_question(session, actor, payload.question, recent_history)
                     doc_ids = [str(item) for item in payload.document_ids] if payload.document_ids is not None else None
-                    chunks = services.rag.retrieve(session, actor, effective_q, document_ids=doc_ids)
+                    chunks = services.rag.retrieve(
+                        session, actor, effective_q, document_ids=doc_ids, filters=payload.filters,
+                    )
                     yield sse("status", {"stage": "generating", "candidates": len(chunks)})
                     verified = {chunk.version_id for chunk in chunks}
                     answer, versions = services.rag.answer(
@@ -130,6 +134,46 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
 
+    @router.get("/v1/conversations")
+    def list_conversations(db: DB, member: Actor, limit: int = 50):
+        page_limit = min(100, max(1, limit))
+        conv_ids = list(db.scalars(
+            select(Conversation.id).where(
+                Conversation.tenant_id == member.tenant_id,
+                Conversation.member_id == member.id,
+            )
+        ))
+        if not conv_ids:
+            return []
+        messages = list(db.scalars(
+            select(Message)
+            .where(Message.conversation_id.in_(conv_ids))
+            .order_by(Message.created_at.asc(), Message.id.asc())
+        ))
+        if not messages:
+            return []
+        version_ids = list({version for msg in messages for version in msg.source_versions})
+        allowed = permitted_versions(db, member, version_ids)
+        by_conv: dict[str, list[Message]] = {}
+        for msg in messages:
+            if set(msg.source_versions).issubset(allowed):
+                by_conv.setdefault(msg.conversation_id, []).append(msg)
+        summaries = []
+        for conv_id, visible in by_conv.items():
+            first = visible[0]
+            last = visible[-1]
+            title = " ".join(first.question.split())
+            if len(title) > 120:
+                title = title[:117] + "..."
+            summaries.append({
+                "id": conv_id,
+                "title": title,
+                "message_count": len(visible),
+                "updated_at": utc_time(last.created_at).isoformat(),
+            })
+        summaries.sort(key=lambda item: (item["updated_at"], item["id"]), reverse=True)
+        return summaries[:page_limit]
+
     @router.get("/v1/conversations/{conversation_id}")
     def history(conversation_id: UUID, db: DB, member: Actor):
         stream = conversation(db, member, conversation_id)
@@ -142,6 +186,14 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             {"question": message.question, "response": message.response}
             for message in reversed(messages) if set(message.source_versions).issubset(allowed)
         ]
+
+    @router.delete("/v1/conversations/{conversation_id}")
+    def delete_conversation(conversation_id: UUID, db: DB, member: Actor):
+        stream = conversation(db, member, conversation_id)
+        db.execute(delete(Message).where(Message.conversation_id == stream.id))
+        db.delete(stream)
+        db.commit()
+        return {"id": stream.id, "status": "deleted"}
 
     @router.post("/v1/evaluations", status_code=202, response_model=JobAccepted)
     def create_evaluation(payload: EvaluationRequest, db: DB, member: Actor):

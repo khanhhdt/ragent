@@ -2,14 +2,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ragent.agent.execution import audit
 from ragent.agent.workflows import REGISTRY, enabled_workflows, may_review
 from ragent.contracts import AgentRequest, ApprovalRequest, JobAccepted
 from ragent.jobs import enqueue
-from ragent.models import AgentRun, Approval, Document, DocumentVersion, Member, utc_time, utcnow
+from ragent.models import AgentRun, Approval, AuditEvent, Document, DocumentVersion, Member, utc_time, utcnow
 from ragent.security import permitted_versions
 
 
@@ -71,6 +71,30 @@ def create_router(settings, DB, Actor, throttle) -> APIRouter:
         enqueue(db, member.tenant_id, "workflow", run.id)
         db.commit()
         return JobAccepted(id=run.id, status=run.status)
+
+    @router.get("/v1/agent/runs")
+    def list_runs(db: DB, member: Actor, status: str | None = None, limit: int = 50):
+        page_limit = min(100, max(1, limit))
+        created = (
+            select(
+                AuditEvent.run_id.label("run_id"),
+                func.min(AuditEvent.created_at).label("created_at"),
+            )
+            .where(AuditEvent.tenant_id == member.tenant_id)
+            .group_by(AuditEvent.run_id)
+            .subquery()
+        )
+        stmt = (
+            select(AgentRun)
+            .outerjoin(created, created.c.run_id == AgentRun.id)
+            .where(AgentRun.tenant_id == member.tenant_id, AgentRun.requester_id == member.id)
+        )
+        if status:
+            stmt = stmt.where(AgentRun.status == status)
+        runs = list(db.scalars(
+            stmt.order_by(created.c.created_at.desc(), AgentRun.id.desc()).limit(page_limit)
+        ))
+        return [run_view(db, run, member) for run in runs]
 
     @router.get("/v1/agent/runs/{run_id}")
     def get_run(run_id: UUID, db: DB, member: Actor):

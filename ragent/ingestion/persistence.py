@@ -1,9 +1,12 @@
 import logging
+from collections.abc import Iterable
+from datetime import date
 
 from sqlalchemy import event, select
 
+from ragent.contracts import normalize_category, normalize_tags
 from ragent.jobs import enqueue
-from ragent.models import Document, DocumentVersion, new_id
+from ragent.models import Document, DocumentTag, DocumentVersion, new_id
 
 logger = logging.getLogger("ragent")
 
@@ -35,8 +38,40 @@ def _register_s3_rollback_cleanup(db, storage, object_key: str):
     event.listen(db, "after_rollback", _on_rollback)
 
 
+def set_document_metadata(
+    db,
+    doc: Document,
+    *,
+    category: str | None = None,
+    tags: Iterable[str] | None = None,
+    effective_date: date | None = None,
+):
+    doc.category = normalize_category(category)
+    doc.effective_date = effective_date
+    target_tags = set(normalize_tags(tags))
+    current = {
+        item.tag: item for item in db.scalars(select(DocumentTag).where(DocumentTag.document_id == doc.id))
+    }
+    for stale in current.keys() - target_tags:
+        db.delete(current[stale])
+    for tag in sorted(target_tags - current.keys()):
+        db.add(DocumentTag(document_id=doc.id, tag=tag))
+
+
 def save_document(
-    db, services, member, filename, media_type, checksum, content, doc=None, *, idempotency_key: str | None = None,
+    db,
+    services,
+    member,
+    filename,
+    media_type,
+    checksum,
+    content,
+    doc=None,
+    *,
+    idempotency_key: str | None = None,
+    category: str | None = None,
+    tags: Iterable[str] | None = None,
+    effective_date: date | None = None,
 ):
     if doc is None and idempotency_key:
         existing = db.scalar(select(Document).where(
@@ -55,10 +90,17 @@ def save_document(
             return existing, matched
     if doc is None:
         doc = Document(
-            tenant_id=member.tenant_id, owner_id=member.id, title=filename, idempotency_key=idempotency_key,
+            tenant_id=member.tenant_id,
+            owner_id=member.id,
+            title=filename,
+            category=normalize_category(category),
+            effective_date=effective_date,
+            idempotency_key=idempotency_key,
         )
         db.add(doc)
         db.flush()
+        for tag in normalize_tags(tags):
+            db.add(DocumentTag(document_id=doc.id, tag=tag))
     version = db.scalar(select(DocumentVersion).where(
         DocumentVersion.document_id == doc.id, DocumentVersion.content_hash == checksum,
     ))

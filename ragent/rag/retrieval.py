@@ -8,12 +8,12 @@ from unicodedata import normalize
 
 from langchain_core.runnables import RunnableLambda
 from opentelemetry.trace import get_current_span
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
-from ragent.contracts import ChatResult, Citation, SearchHit
+from ragent.contracts import ChatResult, Citation, MetadataFilter, SearchHit, normalize_category, normalize_tags
 from ragent.indexes import Chunk
-from ragent.models import Document, DocumentVersion, Member, Tenant
+from ragent.models import Document, DocumentGrant, DocumentTag, DocumentVersion, Member, SourceDocument, Tenant
 from ragent.observability import CHAT_OUTCOMES, operation
 from ragent.security import permitted_versions, readable_documents
 
@@ -67,8 +67,12 @@ class RAG:
         )
 
     def retrieve_for_chat(self, request):
-        db, member, question, document_ids = request
-        chunks = self.retrieve(db, member, question, document_ids=document_ids)
+        if len(request) == 4:
+            db, member, question, document_ids = request
+            filters = None
+        else:
+            db, member, question, document_ids, filters = request
+        chunks = self.retrieve(db, member, question, document_ids=document_ids, filters=filters)
         verified = {chunk.version_id for chunk in chunks}
         return db, member, question, chunks, verified
 
@@ -96,9 +100,94 @@ class RAG:
         *,
         history: list[tuple[str, str]] | None = None,
         document_ids: list[str] | None = None,
+        filters: MetadataFilter | None = None,
     ):
         effective_question = self.contextualize_question(db, member, question, history)
-        return self.chat_pipeline.invoke((db, member, effective_question, document_ids), config={"callbacks": []})
+        return self.chat_pipeline.invoke(
+            (db, member, effective_question, document_ids, filters), config={"callbacks": []},
+        )
+
+    @staticmethod
+    def _apply_metadata_filters(
+        member: Member,
+        stmt,
+        document_ids: list[str] | None,
+        filters: MetadataFilter | None,
+    ):
+        filter_doc_ids = (
+            [str(item) for item in filters.document_ids]
+            if filters is not None and filters.document_ids is not None
+            else None
+        )
+        if document_ids is not None and filter_doc_ids is not None:
+            effective_doc_ids: list[str] | None = sorted(set(document_ids) & set(filter_doc_ids))
+        elif document_ids is not None:
+            effective_doc_ids = document_ids
+        else:
+            effective_doc_ids = filter_doc_ids
+
+        has_explicit_filter = effective_doc_ids is not None or (filters is not None and filters.has_conditions())
+        if effective_doc_ids is not None:
+            if not effective_doc_ids:
+                return stmt, True, has_explicit_filter
+            stmt = stmt.where(Document.id.in_(effective_doc_ids))
+
+        if filters is None:
+            return stmt, False, has_explicit_filter
+
+        if filters.categories is not None:
+            categories = sorted({c for item in filters.categories if (c := normalize_category(item))})
+            if not categories:
+                return stmt, True, has_explicit_filter
+            stmt = stmt.where(Document.category.in_(categories))
+
+        if filters.effective_from is not None:
+            stmt = stmt.where(Document.effective_date >= filters.effective_from)
+        if filters.effective_to is not None:
+            stmt = stmt.where(Document.effective_date <= filters.effective_to)
+
+        if filters.media_types is not None:
+            if not filters.media_types:
+                return stmt, True, has_explicit_filter
+            stmt = stmt.join(
+                DocumentVersion, DocumentVersion.id == Document.active_version_id,
+            ).where(DocumentVersion.media_type.in_(filters.media_types))
+
+        if filters.source_ids is not None:
+            if not filters.source_ids:
+                return stmt, True, has_explicit_filter
+            stmt = stmt.where(exists().where(
+                SourceDocument.document_id == Document.id,
+                SourceDocument.tenant_id == member.tenant_id,
+                SourceDocument.source_id.in_(filters.source_ids),
+            ))
+
+        if filters.departments is not None:
+            if not filters.departments:
+                return stmt, True, has_explicit_filter
+            stmt = stmt.where(exists().where(
+                DocumentGrant.document_id == Document.id,
+                DocumentGrant.kind == "department",
+                DocumentGrant.grantee.in_(filters.departments),
+            ))
+
+        if filters.tags is not None:
+            tags = normalize_tags(filters.tags)
+            if not tags:
+                return stmt, True, has_explicit_filter
+            if filters.tags_match == "all":
+                for tag in tags:
+                    stmt = stmt.where(exists().where(
+                        DocumentTag.document_id == Document.id,
+                        DocumentTag.tag == tag,
+                    ))
+            else:
+                stmt = stmt.where(exists().where(
+                    DocumentTag.document_id == Document.id,
+                    DocumentTag.tag.in_(tags),
+                ))
+
+        return stmt, False, has_explicit_filter
 
     def retrieve(
         self,
@@ -108,24 +197,28 @@ class RAG:
         limit=20,
         mode=None,
         document_ids: list[str] | None = None,
+        filters: MetadataFilter | None = None,
     ) -> list[Chunk]:
         mode = mode or ("hybrid_rerank" if self.settings.enable_reranker else "hybrid")
-        with operation("retrieval"):
-            if document_ids is not None and not document_ids:
-                return []
+        with operation("retrieval") as span:
             stmt = select(Document.active_version_id).where(
                 *readable_documents(member), Document.active_version_id.is_not(None)
             )
-            if document_ids is not None:
-                stmt = stmt.where(Document.id.in_(document_ids))
+            stmt, is_empty, has_explicit_filter = self._apply_metadata_filters(
+                member, stmt, document_ids, filters,
+            )
+            span.set_attribute("rag.metadata_filter_active", has_explicit_filter)
+            if is_empty:
+                return []
             version_ids = list(db.scalars(stmt.limit(self.settings.max_acl_versions + 1)))
             if not version_ids:
                 return []
             version_filter: list[str] | None = version_ids
             permitted: set[str] | None = set(version_ids)
             if len(version_ids) > self.settings.max_acl_versions:
-                if member.role == "admin":
-                    # Admin can read all active non-deleted tenant documents; rely on tenant pre-filter + DB post-check.
+                if member.role == "admin" and not has_explicit_filter:
+                    # Admin without explicit filters can read all active non-deleted tenant documents;
+                    # rely on tenant pre-filter + DB post-check.
                     version_filter = None
                     permitted = None
                 else:

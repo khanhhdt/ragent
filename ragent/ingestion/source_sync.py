@@ -1,5 +1,6 @@
 """Synchronize a complete, monotonically versioned directory manifest."""
 import argparse
+from datetime import date
 from pathlib import Path
 from uuid import UUID
 
@@ -7,9 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, select
 
 from ragent.config import Settings
-from ragent.contracts import Department
+from ragent.contracts import Category, Department, Tag
 from ragent.ingestion.documents import upload_metadata
-from ragent.ingestion.persistence import retire_document, save_document
+from ragent.ingestion.persistence import retire_document, save_document, set_document_metadata
 from ragent.models import Document, DocumentGrant, DocumentSource, Member, SourceDocument, Tenant
 from ragent.services import configure
 
@@ -20,6 +21,9 @@ class SourceEntry(BaseModel):
     path: str
     departments: list[Department] = Field(default_factory=list, max_length=100)
     members: list[UUID] = Field(default_factory=list, max_length=100)
+    category: Category | None = None
+    tags: list[Tag] = Field(default_factory=list, max_length=50)
+    effective_date: date | None = None
 
 
 class SourceManifest(BaseModel):
@@ -77,6 +81,9 @@ def synchronize(services, tenant_id, owner_id, source_id, root: Path, manifest: 
             )
             doc, _ = save_document(db, services, owner, filename, media_type, checksum, content, doc)
             doc.title = filename
+            set_document_metadata(
+                db, doc, category=entry.category, tags=entry.tags, effective_date=entry.effective_date,
+            )
             if record is None:
                 db.add(SourceDocument(
                     tenant_id=tenant_id, source_id=source_id, external_id=entry.id, document_id=doc.id,
