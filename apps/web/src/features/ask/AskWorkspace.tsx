@@ -40,9 +40,8 @@ import { ActiveFilterPills, countActiveFilters, EMPTY_FILTERS, FilterBar, type F
 import { SourcePreviewPane } from "./SourcePreviewPane";
 
 const SAMPLE_PROMPTS = [
-  "Thời hạn duyệt yêu cầu mua hàng là bao lâu?",
-  "Chính sách bảo mật dữ liệu nội bộ quy định gì?",
-  "Quy trình xử lý sự cố VPN cho nhân viên mới?",
+  "Xin chào!",
+  "Bạn có thể giúp gì cho tôi?",
 ];
 
 function toApiFilters(state: FilterState): QueryFilters | undefined {
@@ -323,7 +322,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <MessageSquare className="h-3.5 w-3.5" /> Hỏi đáp AI
+                <MessageSquare className="h-3.5 w-3.5" /> Hỏi đáp
               </button>
               <button
                 type="button"
@@ -336,7 +335,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <Search className="h-3.5 w-3.5" /> Tìm đoạn gốc
+                <Search className="h-3.5 w-3.5" /> Tìm kiếm
               </button>
             </div>
 
@@ -423,8 +422,8 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
               onKeyDown={handleTextareaKeyDown}
               placeholder={
                 mode === "chat"
-                  ? "Đặt câu hỏi về tài liệu nội bộ… (Enter để gửi, Shift+Enter xuống dòng)"
-                  : "Nhập từ khóa hoặc cụm từ để tìm chính xác trong tài liệu…"
+                  ? "Đặt câu hỏi liên quan tài liệu nội bộ…"
+                  : "Nhập từ khóa để tìm thông tin chính xác…"
               }
               className="min-h-11 max-h-40 flex-1 resize-none rounded-xl border border-input bg-background px-4 py-2.5 text-sm leading-6 text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-ring"
             />
@@ -492,7 +491,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
                               {turn.response.status === "insufficient_evidence" && (
-                                <Badge variant="warning">Không đủ bằng chứng trong phạm vi lọc</Badge>
+                                <Badge variant="warning">Không đủ bằng chứng trong phạm vi</Badge>
                               )}
                               {turn.response.status === "chitchat" && (
                                 <Badge variant="secondary">Giao tiếp nhanh</Badge>
@@ -586,7 +585,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                       <Spinner className="text-primary" />
                       <span>
                         {streamStatus?.stage === "generating"
-                          ? `Đang tổng hợp câu trả lời từ ${streamStatus.candidates} đoạn tài liệu liên quan…`
+                          ? `Đang tổng hợp câu trả lời từ các đoạn tài liệu liên quan…`
                           : "Đang lọc metadata & truy xuất dense vector + BM25…"}
                       </span>
                     </div>
@@ -603,7 +602,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
             {hits === null ? (
               <EmptyState
                 icon={<Search className="h-5 w-5" />}
-                title="Tìm kiếm ngữ nghĩa & từ khóa (Hybrid)"
+                title="Tìm kiếm ngữ nghĩa & từ khóa"
                 description="Kết hợp dense vector và BM25 trong phạm vi quyền đọc và bộ lọc metadata bạn chọn."
               />
             ) : hits.length === 0 ? (
@@ -705,7 +704,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
             <EmptyState
               icon={<History className="h-5 w-5" />}
               title="Chưa có lịch sử"
-              description="Các câu hỏi bạn đặt ở chế độ Hỏi đáp AI sẽ được lưu tại đây."
+              description="Các câu hỏi bạn đặt ở chế độ Hỏi đáp sẽ được lưu tại đây."
             />
           ) : (
             <div className="space-y-2">

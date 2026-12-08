@@ -35,8 +35,8 @@ import { EvalPage } from "@/features/eval/EvalPage";
 const NAV_ITEMS: { id: Tab; label: string; description: string; icon: typeof MessageSquare }[] = [
   {
     id: "ask",
-    label: "Hỏi đáp & tìm kiếm",
-    description: "Tra cứu tài liệu có trích dẫn và bộ lọc metadata trong phạm vi quyền truy cập.",
+    label: "Hỏi đáp & Tìm kiếm",
+    description: "Tra cứu tài liệu có trích dẫn trong phạm vi quyền truy cập.",
     icon: MessageSquare,
   },
   {
@@ -163,7 +163,7 @@ export function App() {
     if (profile?.features.rag) {
       navCommands.unshift({
         id: "new-chat",
-        label: "Tạo phiên hỏi đáp mới",
+        label: "Tạo phiên mới",
         group: "Thao tác nhanh",
         icon: <Plus className="h-4 w-4" />,
         onSelect: () => {
@@ -221,7 +221,6 @@ export function App() {
         {(!collapsed || isMobile) && (
           <div className="min-w-0 flex-1">
             <strong className="block truncate text-sm font-bold tracking-tight">Ragent</strong>
-            <span className="block truncate text-[11px] text-muted-foreground">Tri thức nội bộ</span>
           </div>
         )}
         {isMobile && (

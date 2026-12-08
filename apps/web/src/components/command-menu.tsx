@@ -32,7 +32,7 @@ export function CommandMenu({
       ...items,
       {
         id: "toggle-theme",
-        label: dark ? "Chuyển sang giao diện Sáng" : "Chuyển sang giao diện Tối",
+        label: dark ? "Chuyển giao diện Sáng" : "Chuyển giao diện Tối",
         group: "Giao diện",
         icon: dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />,
         onSelect: onToggleTheme,
