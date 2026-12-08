@@ -108,7 +108,7 @@ class SearchHit(BaseModel):
 
 
 class ChatResult(BaseModel):
-    status: Literal["answered", "insufficient_evidence"]
+    status: Literal["answered", "insufficient_evidence", "chitchat"]
     answer: str
     citations: list[Citation] = Field(default_factory=list)
 

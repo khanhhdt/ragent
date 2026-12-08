@@ -1,0 +1,1 @@
+curl -sS http://100.85.59.63:8080/v1/models -H "Authorization: Bearer vllm-local"

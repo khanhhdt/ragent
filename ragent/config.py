@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     max_chunks_per_document: int = Field(4, ge=1, le=8)
     context_neighbor_window: int = Field(1, ge=0, le=2)
     query_embed_cache_size: int = Field(512, ge=0, le=10_000)
+    enable_chitchat_router: bool = True
+    chitchat_router_threshold: float = Field(0.78, ge=0.5, le=1.0)
     openvino_infer_streams: int = Field(2, ge=1, le=16)
     upload_limit_per_minute: int = Field(30, gt=0)
     chat_limit_per_minute: int = Field(30, gt=0)

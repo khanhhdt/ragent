@@ -15,6 +15,7 @@ from ragent.contracts import ChatResult, Citation, MetadataFilter, SearchHit, no
 from ragent.indexes import Chunk
 from ragent.models import Document, DocumentGrant, DocumentTag, DocumentVersion, Member, SourceDocument, Tenant
 from ragent.observability import CHAT_OUTCOMES, operation
+from ragent.rag.router import SemanticChitchatRouter
 from ragent.security import permitted_versions, readable_documents
 
 
@@ -27,6 +28,33 @@ QUOTE_TRANSLATION = str.maketrans({
 
 def _normalize_for_quote(text: str) -> str:
     return re.sub(r"\s+", " ", normalize("NFKC", text).translate(QUOTE_TRANSLATION)).strip()
+
+
+def _quote_matches_chunk(quote: str, chunk_text: str) -> bool:
+    norm_quote = _normalize_for_quote(quote)
+    norm_chunk = _normalize_for_quote(chunk_text)
+    if len(norm_quote) < 5 or not norm_chunk:
+        return False
+    if norm_quote in norm_chunk:
+        return True
+    # Allow outer wrapping quotation marks accidentally added by the LLM.
+    stripped = norm_quote
+    if len(stripped) >= 7 and stripped[0] == stripped[-1] and stripped[0] in {'"', "'"}:
+        stripped = stripped[1:-1].strip()
+        if len(stripped) >= 5 and stripped in norm_chunk:
+            return True
+    # Allow ellipsis ("...") joining contiguous verbatim spans from the SAME chunk in order.
+    if "..." in stripped or "\u2026" in stripped:
+        segments = [seg.strip() for seg in re.split(r"\s*(?:\.\.\.|\u2026)\s*", stripped) if seg.strip()]
+        if 2 <= len(segments) <= 4 and all(len(seg) >= 3 for seg in segments) and sum(len(s) for s in segments) >= 12:
+            cursor = 0
+            for seg in segments:
+                pos = norm_chunk.find(seg, cursor)
+                if pos == -1:
+                    return False
+                cursor = pos + len(seg)
+            return True
+    return False
 
 
 class RetrievalUnavailable(RuntimeError):
@@ -60,6 +88,15 @@ class RAG:
         self.reranker = reranker
         self._embed_cache: OrderedDict[str, list[float]] = OrderedDict()
         self._embed_cache_lock = Lock()
+        self.chitchat_router = (
+            SemanticChitchatRouter(
+                self._embed_query,
+                getattr(embedder, "passages", None),
+                threshold=getattr(settings, "chitchat_router_threshold", 0.78),
+            )
+            if getattr(settings, "enable_chitchat_router", True)
+            else None
+        )
         self.threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="retrieval")
         self.chat_pipeline = (
             RunnableLambda(self.retrieve_for_chat, name="authorized_retrieval")
@@ -92,6 +129,31 @@ class RAG:
             span.set_attribute("rag.query_rewritten", rewritten != question)
             return rewritten or question
 
+    def route_chitchat(
+        self,
+        question: str,
+        *,
+        document_ids: list[str] | None = None,
+        filters: MetadataFilter | None = None,
+    ) -> ChatResult | None:
+        if self.chitchat_router is None or not getattr(self.settings, "enable_chitchat_router", True):
+            return None
+        if document_ids is not None or (filters is not None and filters.has_conditions()):
+            return None
+        with operation("chitchat_route") as span:
+            try:
+                match = self.chitchat_router.classify(question)
+            except Exception:
+                return None
+            if match is None:
+                span.set_attribute("rag.chitchat_matched", False)
+                return None
+            span.set_attribute("rag.chitchat_matched", True)
+            span.set_attribute("rag.chitchat_intent", match.intent)
+            span.set_attribute("rag.chitchat_score", round(match.score, 4))
+        self._record_outcome("chitchat", match.intent)
+        return ChatResult(status="chitchat", answer=match.reply, citations=[])
+
     def chat(
         self,
         db: Session,
@@ -102,6 +164,8 @@ class RAG:
         document_ids: list[str] | None = None,
         filters: MetadataFilter | None = None,
     ):
+        if chitchat := self.route_chitchat(question, document_ids=document_ids, filters=filters):
+            return chitchat, []
         effective_question = self.contextualize_question(db, member, question, history)
         return self.chat_pipeline.invoke(
             (db, member, effective_question, document_ids, filters), config={"callbacks": []},
@@ -428,9 +492,7 @@ class RAG:
         for claim in output.claims:
             chunk = sources.get(claim.source_id)
             quote = re.sub(r"\s+", " ", claim.quote).strip()
-            norm_quote = _normalize_for_quote(quote)
-            norm_chunk = _normalize_for_quote(chunk.text) if chunk else ""
-            if not chunk or len(norm_quote) < 5 or norm_quote not in norm_chunk:
+            if not chunk or not _quote_matches_chunk(quote, chunk.text):
                 continue
             doc_id, title = documents[chunk.version_id]
             url = f"/v1/documents/{doc_id}/versions/{chunk.version_id}/content"

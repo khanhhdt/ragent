@@ -53,6 +53,7 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             (msg.question, (msg.response or {}).get("answer", ""))
             for msg in reversed(recent)
             if set(msg.source_versions).issubset(allowed)
+            and (msg.response or {}).get("status") != "chitchat"
         ]
 
     @router.post("/v1/chat", response_model=ChatResponse)
@@ -97,18 +98,24 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
                     return
                 conv = session.get(Conversation, existing_id) if existing_id else None
                 try:
-                    yield sse("status", {"stage": "retrieving"})
-                    recent_history = load_recent_history(session, actor, conv)
-                    effective_q = services.rag.contextualize_question(session, actor, payload.question, recent_history)
                     doc_ids = [str(item) for item in payload.document_ids] if payload.document_ids is not None else None
-                    chunks = services.rag.retrieve(
-                        session, actor, effective_q, document_ids=doc_ids, filters=payload.filters,
+                    chitchat = services.rag.route_chitchat(
+                        payload.question, document_ids=doc_ids, filters=payload.filters,
                     )
-                    yield sse("status", {"stage": "generating", "candidates": len(chunks)})
-                    verified = {chunk.version_id for chunk in chunks}
-                    answer, versions = services.rag.answer(
-                        session, actor, effective_q, chunks, preverified_versions=verified,
-                    )
+                    if chitchat is not None:
+                        answer, versions = chitchat, []
+                    else:
+                        yield sse("status", {"stage": "retrieving"})
+                        recent_history = load_recent_history(session, actor, conv)
+                        effective_q = services.rag.contextualize_question(session, actor, payload.question, recent_history)
+                        chunks = services.rag.retrieve(
+                            session, actor, effective_q, document_ids=doc_ids, filters=payload.filters,
+                        )
+                        yield sse("status", {"stage": "generating", "candidates": len(chunks)})
+                        verified = {chunk.version_id for chunk in chunks}
+                        answer, versions = services.rag.answer(
+                            session, actor, effective_q, chunks, preverified_versions=verified,
+                        )
                     if conv is None:
                         conv = Conversation(tenant_id=actor.tenant_id, member_id=actor.id)
                         session.add(conv)

@@ -494,6 +494,9 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                               {turn.response.status === "insufficient_evidence" && (
                                 <Badge variant="warning">Không đủ bằng chứng trong phạm vi lọc</Badge>
                               )}
+                              {turn.response.status === "chitchat" && (
+                                <Badge variant="secondary">Giao tiếp nhanh</Badge>
+                              )}
                             </div>
                             <Button
                               variant="ghost"
