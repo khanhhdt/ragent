@@ -71,6 +71,7 @@ export type ACL = {
 export type DirectoryMember = {
   id: string;
   subject: string;
+  display_name?: string | null;
   department: string;
   role: string;
 };
@@ -82,6 +83,7 @@ export type TenantDirectory = {
 
 export type DocumentRow = {
   id: string;
+  owner_id?: string;
   title: string;
   status: string;
   active_version_id: string | null;
@@ -92,8 +94,29 @@ export type DocumentRow = {
   category?: string | null;
   tags?: string[];
   effective_date?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
   acl?: ACL;
   error?: string;
+};
+
+export type DocumentSummary = {
+  total: number;
+  ready: number;
+  processing: number;
+  queued: number;
+  failed: number;
+};
+
+export type DocumentVersionRow = {
+  id: string;
+  filename: string;
+  media_type: string;
+  status: string;
+  is_active: boolean;
+  is_latest: boolean;
+  content_hash: string;
+  url: string | null;
 };
 
 export type Facets = {

@@ -34,6 +34,7 @@ export function AgentPage() {
   const [selectedRunId, setSelectedRunId] = useState<string>("");
   const [statusTab, setStatusTab] = useState<(typeof STATUS_TABS)[number]["id"]>("all");
   const [loadingRuns, setLoadingRuns] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const toast = useToast();
@@ -77,6 +78,25 @@ export function AgentPage() {
       document.removeEventListener("visibilitychange", poll);
     };
   }, [hasActiveRun, loadRuns]);
+
+  async function handleRefreshRuns() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setError("");
+    const started = Date.now();
+    try {
+      await loadRuns();
+      const elapsed = Date.now() - started;
+      if (elapsed < 300) {
+        await new Promise((resolve) => setTimeout(resolve, 300 - elapsed));
+      }
+      toast.info("Đã làm mới danh sách yêu cầu.");
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -211,8 +231,9 @@ export function AgentPage() {
               </button>
             ))}
           </div>
-          <Button variant="ghost" size="sm" onClick={() => void loadRuns().catch((e) => setError(errorMessage(e)))}>
-            <RefreshCw className="h-3.5 w-3.5" /> Làm mới
+          <Button variant="ghost" size="sm" disabled={refreshing} onClick={() => void handleRefreshRuns()}>
+            <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
+            {refreshing ? "Đang tải…" : "Làm mới"}
           </Button>
         </div>
 

@@ -127,21 +127,27 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if member.role != "admin":
             raise HTTPException(403, "Tenant admin required")
         return [
-            {"id": item.id, "subject": item.subject, "department": item.department, "role": item.role}
+            {
+                "id": item.id, "subject": item.subject, "display_name": item.display_name,
+                "department": item.department, "role": item.role,
+            }
             for item in db.scalars(select(Member).where(
                 Member.tenant_id == member.tenant_id, Member.active.is_(True)
-            ).order_by(Member.department, Member.subject))
+            ).order_by(Member.department, Member.display_name, Member.subject))
         ]
 
     @app.get("/v1/directory")
     def directory(db: DB, member: Actor):
         rows = list(db.scalars(select(Member).where(
             Member.tenant_id == member.tenant_id, Member.active.is_(True)
-        ).order_by(Member.department, Member.subject)))
+        ).order_by(Member.department, Member.display_name, Member.subject)))
         return {
             "departments": sorted({item.department for item in rows if item.department}),
             "members": [
-                {"id": item.id, "subject": item.subject, "department": item.department, "role": item.role}
+                {
+                    "id": item.id, "subject": item.subject, "display_name": item.display_name,
+                    "department": item.department, "role": item.role,
+                }
                 for item in rows
             ],
         }

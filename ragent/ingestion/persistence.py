@@ -1,4 +1,5 @@
 import logging
+import os
 from collections.abc import Iterable
 from datetime import date
 
@@ -6,7 +7,7 @@ from sqlalchemy import event, select
 
 from ragent.contracts import normalize_category, normalize_tags
 from ragent.jobs import enqueue
-from ragent.models import Document, DocumentTag, DocumentVersion, new_id
+from ragent.models import Document, DocumentTag, DocumentVersion, new_id, utcnow
 
 logger = logging.getLogger("ragent")
 
@@ -58,6 +59,24 @@ def set_document_metadata(
         db.add(DocumentTag(document_id=doc.id, tag=tag))
 
 
+def unique_document_title(db, tenant_id: str, filename: str, *, exclude_doc_id: str | None = None) -> str:
+    stmt = select(Document.title).where(Document.tenant_id == tenant_id, Document.deleted.is_(False))
+    if exclude_doc_id is not None:
+        stmt = stmt.where(Document.id != exclude_doc_id)
+    taken = {title.casefold() for title in db.scalars(stmt)}
+    if filename.casefold() not in taken:
+        return filename
+    stem, ext = os.path.splitext(filename)
+    counter = 1
+    while True:
+        suffix = f" ({counter}){ext}"
+        max_stem = max(1, 255 - len(suffix))
+        candidate = f"{stem[:max_stem]}{suffix}"
+        if candidate.casefold() not in taken:
+            return candidate
+        counter += 1
+
+
 def save_document(
     db,
     services,
@@ -88,23 +107,32 @@ def save_document(
             if not matched:
                 raise IdempotencyConflict("Idempotency-Key already used with different content")
             return existing, matched
+    now = utcnow()
     if doc is None:
+        resolved_title = unique_document_title(db, member.tenant_id, filename)
         doc = Document(
             tenant_id=member.tenant_id,
             owner_id=member.id,
-            title=filename,
+            title=resolved_title,
             category=normalize_category(category),
             effective_date=effective_date,
             idempotency_key=idempotency_key,
+            created_at=now,
+            updated_at=now,
         )
         db.add(doc)
         db.flush()
         for tag in normalize_tags(tags):
             db.add(DocumentTag(document_id=doc.id, tag=tag))
+    else:
+        resolved_title = unique_document_title(db, member.tenant_id, filename, exclude_doc_id=doc.id)
+        doc.title = resolved_title
+        doc.updated_at = now
     version = db.scalar(select(DocumentVersion).where(
         DocumentVersion.document_id == doc.id, DocumentVersion.content_hash == checksum,
     ))
     if version:
+        version.filename = resolved_title
         if version.status == "ready":
             doc.latest_version_id = doc.active_version_id = version.id
         elif version.status not in {"queued", "processing"} or doc.latest_version_id != version.id:
@@ -117,7 +145,7 @@ def save_document(
         services.storage.put(object_key, content, media_type)
         _register_s3_rollback_cleanup(db, services.storage, object_key)
         version = DocumentVersion(
-            id=version_id, document_id=doc.id, filename=filename, content_hash=checksum,
+            id=version_id, document_id=doc.id, filename=resolved_title, content_hash=checksum,
             media_type=media_type, object_key=object_key, status="queued",
         )
         db.add(version)

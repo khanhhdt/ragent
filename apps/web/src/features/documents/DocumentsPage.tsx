@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import {
   ArrowUpRight,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   FileText,
+  History,
   RefreshCw,
   Search,
   Share2,
@@ -15,7 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, apiWithHeaders, json, openSource } from "@/lib/api";
-import type { DocumentRow, TenantDirectory } from "@/lib/types";
+import type { DocumentRow, DocumentSummary, DocumentVersionRow, TenantDirectory } from "@/lib/types";
 import { cn, documentExtensions, errorMessage, formatMediaType, splitCsv, toggleItem } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,15 @@ import { useToast } from "@/components/ui/toast";
 
 const PAGE_SIZE = 25;
 
+const DOCUMENT_CATEGORIES = [
+  "academic",
+  "business",
+  "finance",
+  "legal",
+  "policy",
+  "technical",
+] as const;
+
 type UploadQueueItem = {
   id: string;
   name: string;
@@ -35,42 +45,73 @@ type UploadQueueItem = {
   detail?: string;
 };
 
-export function DocumentsPage() {
+export function DocumentsPage({ currentMemberId }: { currentMemberId?: string }) {
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [total, setTotal] = useState(0);
+  const [summary, setSummary] = useState<DocumentSummary>({
+    total: 0,
+    ready: 0,
+    processing: 0,
+    queued: 0,
+    failed: 0,
+  });
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   const [dragging, setDragging] = useState(false);
-  const [uploadMeta, setUploadMeta] = useState({ category: "", tags: "", effective_date: "" });
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
+  const clearQueueTimerRef = useRef<number | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
 
-  const [sheetDoc, setSheetDoc] = useState<{ doc: DocumentRow; mode: "meta" | "acl" } | null>(null);
+  const [sheetDoc, setSheetDoc] = useState<{ doc: DocumentRow; mode: "meta" | "acl" | "versions" } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocumentRow | null>(null);
-  const [metaDraft, setMetaDraft] = useState({ category: "", tags: "", effective_date: "" });
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkMetaOpen, setBulkMetaOpen] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkMetaDraft, setBulkMetaDraft] = useState({ category: "", tags: "", effective_date: "" });
+  const [metaDraft, setMetaDraft] = useState({ title: "", category: "", tags: "", effective_date: "" });
+  const [versionsList, setVersionsList] = useState<DocumentVersionRow[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(false);
   const [aclDepartments, setAclDepartments] = useState<string[]>([]);
   const [aclMembers, setAclMembers] = useState<string[]>([]);
   const [directory, setDirectory] = useState<TenantDirectory | null>(null);
   const [memberSearch, setMemberSearch] = useState("");
   const toast = useToast();
 
-  const load = useCallback(async (pageOffset = offset) => {
-    const { data, headers } = await apiWithHeaders<DocumentRow[]>(
-      `/v1/documents?offset=${pageOffset}&limit=${PAGE_SIZE}`,
-    );
-    setDocuments(data);
-    setTotal(Number(headers.get("X-Total-Count") || data.length));
-    setLoading(false);
-  }, [offset]);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+      setOffset(0);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
 
-  const hasPendingIngest = useMemo(
-    () => documents.some((doc) => doc.status === "queued" || doc.status === "processing"),
-    [documents],
+  const load = useCallback(
+    async (pageOffset = offset, q = debouncedSearch, status = statusFilter) => {
+      const params = new URLSearchParams({
+        offset: String(pageOffset),
+        limit: String(PAGE_SIZE),
+      });
+      if (q) params.set("q", q);
+      if (status && status !== "all") params.set("status", status);
+      const [{ data, headers }, summaryData] = await Promise.all([
+        apiWithHeaders<DocumentRow[]>(`/v1/documents?${params.toString()}`),
+        api<DocumentSummary>("/v1/documents/summary"),
+      ]);
+      setDocuments(data);
+      setSummary(summaryData);
+      setTotal(Number(headers.get("X-Total-Count") ?? data.length));
+      setLoading(false);
+    },
+    [offset, debouncedSearch, statusFilter],
   );
+
+  const hasPendingIngest = summary.queued > 0 || summary.processing > 0;
 
   useEffect(() => {
     void load(offset).catch((e) => {
@@ -108,19 +149,48 @@ export function DocumentsPage() {
     }
   }
 
-  async function uploadSingle(file: File, path: string, includeMeta = false) {
+  async function handleRefresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setError("");
+    const started = Date.now();
+    try {
+      await Promise.all([
+        load(offset),
+        directory ? api<TenantDirectory>("/v1/directory").then(setDirectory).catch(() => undefined) : Promise.resolve(),
+      ]);
+      const elapsed = Date.now() - started;
+      if (elapsed < 300) {
+        await new Promise((resolve) => setTimeout(resolve, 300 - elapsed));
+      }
+      toast.info("Đã làm mới danh sách tài liệu.");
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (clearQueueTimerRef.current !== null) {
+        window.clearTimeout(clearQueueTimerRef.current);
+      }
+    };
+  }, []);
+
+  async function uploadSingle(file: File, path: string) {
     const body = new FormData();
     body.set("file", file);
-    if (includeMeta) {
-      if (uploadMeta.category.trim()) body.set("category", uploadMeta.category.trim());
-      if (uploadMeta.tags.trim()) body.set("tags", uploadMeta.tags.trim());
-      if (uploadMeta.effective_date) body.set("effective_date", uploadMeta.effective_date);
-    }
     await api(path, { method: "POST", body });
   }
 
   async function uploadBatch(files: File[]) {
     if (files.length === 0) return;
+    if (clearQueueTimerRef.current !== null) {
+      window.clearTimeout(clearQueueTimerRef.current);
+      clearQueueTimerRef.current = null;
+    }
     setBusy(true);
     setError("");
     const initial: UploadQueueItem[] = files.map((file, idx) => ({
@@ -138,7 +208,7 @@ export function DocumentsPage() {
         prev.map((item) => (item.id === itemId ? { ...item, status: "uploading" } : item)),
       );
       try {
-        await uploadSingle(file, "/v1/documents", true);
+        await uploadSingle(file, "/v1/documents");
         succeeded += 1;
         setUploadQueue((prev) =>
           prev.map((item) => (item.id === itemId ? { ...item, status: "done" } : item)),
@@ -152,13 +222,19 @@ export function DocumentsPage() {
     }
 
     if (succeeded > 0) {
-      setUploadMeta({ category: "", tags: "", effective_date: "" });
-      await load(offset).catch(() => undefined);
+      setOffset(0);
+      await load(0).catch(() => undefined);
       toast.success(
         succeeded === files.length
           ? `Đã tải lên ${succeeded} tài liệu và đưa vào hàng đợi lập chỉ mục.`
           : `Đã tải lên ${succeeded}/${files.length} tài liệu.`,
       );
+      if (succeeded === files.length) {
+        clearQueueTimerRef.current = window.setTimeout(() => {
+          setUploadQueue([]);
+          clearQueueTimerRef.current = null;
+        }, 1000);
+      }
     } else {
       toast.error("Không thể tải lên tệp nào. Vui lòng kiểm tra chi tiết lỗi.");
     }
@@ -176,6 +252,7 @@ export function DocumentsPage() {
 
   function openMetaSheet(doc: DocumentRow) {
     setMetaDraft({
+      title: doc.title,
       category: doc.category || "",
       tags: doc.tags?.join(", ") || "",
       effective_date: doc.effective_date || "",
@@ -183,9 +260,20 @@ export function DocumentsPage() {
     setSheetDoc({ doc, mode: "meta" });
   }
 
+  function openVersionsSheet(doc: DocumentRow) {
+    setSheetDoc({ doc, mode: "versions" });
+    setVersionsList([]);
+    setLoadingVersions(true);
+    void api<DocumentVersionRow[]>(`/v1/documents/${doc.id}/versions`)
+      .then(setVersionsList)
+      .catch((e) => toast.error(errorMessage(e)))
+      .finally(() => setLoadingVersions(false));
+  }
+
   function openAclSheet(doc: DocumentRow) {
+    const excluded = new Set([currentMemberId, doc.owner_id].filter(Boolean));
     setAclDepartments(doc.acl?.departments || []);
-    setAclMembers(doc.acl?.members || []);
+    setAclMembers((doc.acl?.members || []).filter((id) => !excluded.has(id)));
     setMemberSearch("");
     setSheetDoc({ doc, mode: "acl" });
     if (!directory) {
@@ -195,61 +283,105 @@ export function DocumentsPage() {
     }
   }
 
-  const filteredDocs = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return documents.filter((doc) => {
-      if (statusFilter !== "all" && doc.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        doc.title.toLowerCase().includes(q) ||
-        (doc.category || "").toLowerCase().includes(q) ||
-        (doc.source_id || "").toLowerCase().includes(q) ||
-        (doc.tags || []).some((t) => t.toLowerCase().includes(q))
-      );
-    });
-  }, [documents, searchTerm, statusFilter]);
+  const filteredDocs = documents;
+  const hasActiveSearch = Boolean(debouncedSearch || statusFilter !== "all");
+  const manageableIdsOnPage = filteredDocs.filter((doc) => doc.can_manage).map((doc) => doc.id);
+  const allPageSelected =
+    manageableIdsOnPage.length > 0 && manageableIdsOnPage.every((id) => selectedIds.includes(id));
 
-  const counts = useMemo(() => {
-    let ready = 0;
-    let processing = 0;
-    let failed = 0;
-    for (const doc of documents) {
-      if (doc.status === "ready") ready += 1;
-      else if (doc.status === "processing" || doc.status === "queued") processing += 1;
-      else if (doc.status === "failed") failed += 1;
+  function toggleSelectAllPage() {
+    if (allPageSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !manageableIdsOnPage.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...manageableIdsOnPage])));
     }
-    return { ready, processing, failed };
-  }, [documents]);
+  }
+
+  async function applyBulkMetadata() {
+    if (selectedIds.length === 0) return;
+    setBusy(true);
+    setError("");
+    let ok = 0;
+    let failed = 0;
+    const payload = {
+      category: bulkMetaDraft.category.trim() || null,
+      tags: splitCsv(bulkMetaDraft.tags),
+      effective_date: bulkMetaDraft.effective_date || null,
+    };
+    for (const id of selectedIds) {
+      try {
+        await api(`/v1/documents/${id}/metadata`, json("PATCH", payload));
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    setBulkMetaOpen(false);
+    setBulkMetaDraft({ category: "", tags: "", effective_date: "" });
+    setSelectedIds([]);
+    await load(offset).catch(() => undefined);
+    setBusy(false);
+    if (failed === 0) {
+      toast.success(`Đã cập nhật metadata cho ${ok} tài liệu.`);
+    } else {
+      toast.info(`Đã cập nhật ${ok} tài liệu (${failed} tài liệu không thể sửa).`);
+    }
+  }
+
+  async function applyBulkDelete() {
+    if (selectedIds.length === 0) return;
+    setBusy(true);
+    setError("");
+    let ok = 0;
+    let failed = 0;
+    for (const id of selectedIds) {
+      try {
+        await api(`/v1/documents/${id}`, { method: "DELETE" });
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    setBulkDeleteOpen(false);
+    setSelectedIds([]);
+    await load(offset).catch(() => undefined);
+    setBusy(false);
+    if (failed === 0) {
+      toast.success(`Đã xóa ${ok} tài liệu.`);
+    } else {
+      toast.info(`Đã xóa ${ok} tài liệu (${failed} tài liệu không thể xóa).`);
+    }
+  }
 
   return (
     <div className="space-y-5">
-      {/* KPI strip */}
+      {/* KPI strip (counted across ALL readable documents, not just current page) */}
       <div className="grid gap-3 sm:grid-cols-4">
         <Card className="p-4">
           <p className="text-xs font-medium text-muted-foreground">Tổng tài liệu</p>
-          <p className="mt-1 text-2xl font-semibold tracking-tight">{total}</p>
+          <p className="mt-1 text-2xl font-semibold tracking-tight">{summary.total}</p>
         </Card>
         <Card className="p-4">
           <p className="text-xs font-medium text-muted-foreground">Sẵn sàng tra cứu</p>
           <p className="mt-1 text-2xl font-semibold tracking-tight text-emerald-600 dark:text-emerald-400">
-            {counts.ready}
+            {summary.ready}
           </p>
         </Card>
         <Card className="p-4">
           <p className="text-xs font-medium text-muted-foreground">Đang xử lý / chờ</p>
           <p className="mt-1 text-2xl font-semibold tracking-tight text-sky-600 dark:text-sky-400">
-            {counts.processing}
+            {summary.processing + summary.queued}
           </p>
         </Card>
         <Card className="p-4">
           <p className="text-xs font-medium text-muted-foreground">Cần xử lý lỗi</p>
           <p className="mt-1 text-2xl font-semibold tracking-tight text-red-600 dark:text-red-400">
-            {counts.failed}
+            {summary.failed}
           </p>
         </Card>
       </div>
 
-      {/* Drag & drop upload + optional business metadata */}
+      {/* Drag & drop upload */}
       <Card
         onDragOver={(e) => {
           e.preventDefault();
@@ -270,7 +402,7 @@ export function DocumentsPage() {
             <div>
               <h2 className="text-sm font-semibold">Tải lên tài liệu mới</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Kéo thả một hoặc nhiều tệp vào đây · Hỗ trợ PDF, DOCX, XLSX, PPTX, TXT, MD, HTML (tối đa 20 MB/tệp)
+                Kéo thả một hoặc nhiều tệp vào đây · Hỗ trợ PDF, DOCX, TXT, MD, HTML (tối đa 20 MB/tệp)
               </p>
             </div>
           </div>
@@ -281,7 +413,7 @@ export function DocumentsPage() {
             )}
           >
             {busy ? <Spinner /> : <Upload className="h-4 w-4" />}
-            Chọn tệp tải lên
+            Chọn tệp
             <input
               type="file"
               multiple
@@ -293,36 +425,6 @@ export function DocumentsPage() {
                 if (files.length > 0) void uploadBatch(files);
                 e.target.value = "";
               }}
-            />
-          </label>
-        </div>
-
-        <div className="grid gap-3 border-t border-border bg-muted/30 px-5 py-3.5 sm:grid-cols-3">
-          <label className="space-y-1 text-xs font-medium text-muted-foreground">
-            <span>Phân loại (tùy chọn)</span>
-            <Input
-              placeholder="policy, contract, runbook"
-              value={uploadMeta.category}
-              onChange={(e) => setUploadMeta({ ...uploadMeta, category: e.target.value })}
-              className="h-8 bg-card text-xs"
-            />
-          </label>
-          <label className="space-y-1 text-xs font-medium text-muted-foreground">
-            <span>Thẻ (phân tách bằng dấu phẩy)</span>
-            <Input
-              placeholder="hr, 2026, nội bộ"
-              value={uploadMeta.tags}
-              onChange={(e) => setUploadMeta({ ...uploadMeta, tags: e.target.value })}
-              className="h-8 bg-card text-xs"
-            />
-          </label>
-          <label className="space-y-1 text-xs font-medium text-muted-foreground">
-            <span>Ngày hiệu lực</span>
-            <Input
-              type="date"
-              value={uploadMeta.effective_date}
-              onChange={(e) => setUploadMeta({ ...uploadMeta, effective_date: e.target.value })}
-              className="h-8 bg-card text-xs"
             />
           </label>
         </div>
@@ -393,7 +495,10 @@ export function DocumentsPage() {
             <Select
               aria-label="Lọc trạng thái"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setOffset(0);
+              }}
               className="w-40"
             >
               <option value="all">Tất cả trạng thái</option>
@@ -405,11 +510,12 @@ export function DocumentsPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void load(offset).catch((e) => setError(errorMessage(e)))}
+              disabled={refreshing}
+              onClick={() => void handleRefresh()}
               title="Làm mới danh sách"
             >
-              <RefreshCw className={cn("h-3.5 w-3.5", hasPendingIngest && "animate-spin")} />
-              <span className="hidden sm:inline">Làm mới</span>
+              <RefreshCw className={cn("h-3.5 w-3.5", (refreshing || hasPendingIngest) && "animate-spin")} />
+              <span className="hidden sm:inline">{refreshing ? "Đang tải…" : "Làm mới"}</span>
             </Button>
           </div>
         </div>
@@ -422,9 +528,9 @@ export function DocumentsPage() {
           <div className="p-6">
             <EmptyState
               icon={<FileText className="h-5 w-5" />}
-              title={documents.length === 0 ? "Chưa có tài liệu nào" : "Không có tài liệu khớp bộ lọc"}
+              title={!hasActiveSearch ? "Chưa có tài liệu nào" : "Không có tài liệu khớp bộ lọc"}
               description={
-                documents.length === 0
+                !hasActiveSearch
                   ? "Tải lên tài liệu đầu tiên để lập chỉ mục tìm kiếm hybrid (dense vector + BM25)."
                   : "Thử xóa từ khóa tìm kiếm hoặc chọn trạng thái khác."
               }
@@ -435,15 +541,42 @@ export function DocumentsPage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-border bg-muted/40 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 <tr>
+                  <th className="w-10 px-4 py-3">
+                    {manageableIdsOnPage.length > 0 && (
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả tài liệu trang này"
+                        checked={allPageSelected}
+                        onChange={toggleSelectAllPage}
+                        className="h-4 w-4 accent-primary"
+                      />
+                    )}
+                  </th>
                   <th className="px-4 py-3">Tài liệu</th>
                   <th className="px-4 py-3">Trạng thái</th>
-                  <th className="px-4 py-3">Metadata nghiệp vụ</th>
                   <th className="px-4 py-3 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {filteredDocs.map((doc) => (
-                  <tr key={doc.id} className="transition-colors hover:bg-muted/30">
+                  <tr
+                    key={doc.id}
+                    className={cn(
+                      "transition-colors hover:bg-muted/30",
+                      selectedIds.includes(doc.id) && "bg-accent/35",
+                    )}
+                  >
+                    <td className="w-10 px-4 py-3.5 align-top">
+                      {doc.can_manage && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Chọn ${doc.title}`}
+                          checked={selectedIds.includes(doc.id)}
+                          onChange={() => setSelectedIds((prev) => toggleItem(prev, doc.id))}
+                          className="mt-0.5 h-4 w-4 accent-primary"
+                        />
+                      )}
+                    </td>
                     <td className="px-4 py-3.5 align-top">
                       <div className="flex items-start gap-2.5">
                         <FileText className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
@@ -458,6 +591,21 @@ export function DocumentsPage() {
                                 nguồn: {doc.source_id}
                               </Badge>
                             )}
+                            {doc.category && (
+                              <Badge variant="default" className="text-[11px]">
+                                {doc.category}
+                              </Badge>
+                            )}
+                            {doc.effective_date && (
+                              <Badge variant="outline" className="text-[11px]">
+                                {doc.effective_date}
+                              </Badge>
+                            )}
+                            {doc.tags?.map((tag) => (
+                              <Badge key={tag} variant="secondary" className="text-[11px]">
+                                #{tag}
+                              </Badge>
+                            ))}
                           </div>
                           {doc.error && (
                             <p className="mt-1.5 text-xs text-red-600 dark:text-red-400">{doc.error}</p>
@@ -467,20 +615,6 @@ export function DocumentsPage() {
                     </td>
                     <td className="px-4 py-3.5 align-top whitespace-nowrap">
                       <StatusBadge value={doc.status} />
-                    </td>
-                    <td className="px-4 py-3.5 align-top">
-                      <div className="flex flex-wrap gap-1.5">
-                        {doc.category && <Badge variant="default">{doc.category}</Badge>}
-                        {doc.effective_date && <Badge variant="outline">{doc.effective_date}</Badge>}
-                        {doc.tags?.map((tag) => (
-                          <Badge key={tag} variant="secondary">
-                            #{tag}
-                          </Badge>
-                        ))}
-                        {!doc.category && !doc.effective_date && (!doc.tags || doc.tags.length === 0) && (
-                          <span className="text-xs text-muted-foreground/70">—</span>
-                        )}
-                      </div>
                     </td>
                     <td className="px-4 py-3.5 align-top">
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -501,6 +635,9 @@ export function DocumentsPage() {
                             Mở <ArrowUpRight className="h-3.5 w-3.5" />
                           </Button>
                         )}
+                        <Button variant="ghost" size="sm" onClick={() => openVersionsSheet(doc)}>
+                          <History className="h-3.5 w-3.5" /> Lịch sử
+                        </Button>
                         {doc.can_manage && (
                           <>
                             <label
@@ -509,7 +646,7 @@ export function DocumentsPage() {
                                 busy && "pointer-events-none opacity-50",
                               )}
                             >
-                              Bản mới
+                              Cập nhật
                               <input
                                 type="file"
                                 className="sr-only"
@@ -520,8 +657,9 @@ export function DocumentsPage() {
                                   if (file) {
                                     void runAction(async () => {
                                       await uploadSingle(file, `/v1/documents/${doc.id}/versions`);
-                                      await load(offset);
-                                      toast.success(`Đã tải phiên bản mới cho "${doc.title}".`);
+                                      setOffset(0);
+                                      await load(0);
+                                      toast.success(`Đã cập nhật phiên bản mới "${file.name}".`);
                                     });
                                   }
                                   e.target.value = "";
@@ -545,7 +683,7 @@ export function DocumentsPage() {
                               </Button>
                             )}
                             <Button variant="outline" size="sm" onClick={() => openMetaSheet(doc)}>
-                              <Tag className="h-3.5 w-3.5" /> Metadata
+                              <Tag className="h-3.5 w-3.5" /> Chỉnh sửa
                             </Button>
                             <Button variant="outline" size="sm" onClick={() => openAclSheet(doc)}>
                               <Share2 className="h-3.5 w-3.5" /> Chia sẻ
@@ -599,11 +737,67 @@ export function DocumentsPage() {
         )}
       </Card>
 
+      {/* Version History Sheet */}
+      <Sheet
+        open={sheetDoc?.mode === "versions"}
+        onClose={() => setSheetDoc(null)}
+        title="Lịch sử phiên bản"
+        description={sheetDoc?.doc.title}
+      >
+        {loadingVersions ? (
+          <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+            <Spinner /> Đang tải lịch sử phiên bản…
+          </div>
+        ) : versionsList.length === 0 ? (
+          <EmptyState
+            icon={<History className="h-5 w-5" />}
+            title="Chưa có phiên bản"
+            description="Không tìm thấy bản ghi phiên bản cho tài liệu này."
+          />
+        ) : (
+          <div className="space-y-2.5">
+            {versionsList.map((version, idx) => (
+              <div
+                key={version.id}
+                className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-foreground">{version.filename}</p>
+                    <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                      #{versionsList.length - idx} · {formatMediaType(version.media_type)} · sha256:{version.content_hash}
+                    </p>
+                  </div>
+                  <StatusBadge value={version.status} />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {version.is_active && <Badge variant="success">Đang sử dụng</Badge>}
+                    {version.is_latest && !version.is_active && <Badge variant="info">Mới nhất</Badge>}
+                  </div>
+                  {version.url && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void runAction(() => openSource(version.url!, version.filename, null))
+                      }
+                    >
+                      Mở <ArrowUpRight className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Sheet>
+
       {/* Metadata Editor Sheet */}
       <Sheet
         open={sheetDoc?.mode === "meta"}
         onClose={() => setSheetDoc(null)}
-        title="Chỉnh sửa Metadata"
+        title="Chỉnh sửa thông tin"
         description={sheetDoc?.doc.title}
       >
         {sheetDoc && (
@@ -615,6 +809,7 @@ export function DocumentsPage() {
                 await api(
                   `/v1/documents/${sheetDoc.doc.id}/metadata`,
                   json("PATCH", {
+                    title: metaDraft.title.trim() || undefined,
                     category: metaDraft.category.trim() || null,
                     tags: splitCsv(metaDraft.tags),
                     effective_date: metaDraft.effective_date || null,
@@ -622,23 +817,43 @@ export function DocumentsPage() {
                 );
                 setSheetDoc(null);
                 await load(offset);
-                toast.success("Đã cập nhật metadata tài liệu.");
+                toast.success("Đã cập nhật thông tin tài liệu.");
               });
             }}
           >
             <p className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground">
-              Thay đổi metadata có hiệu lực ngay lập tức cho bộ lọc RAG (pre-filter trên PostgreSQL) mà không cần reindex Qdrant.
+              Thay đổi tên hoặc metadata có hiệu lực ngay lập tức cho bộ lọc RAG.
             </p>
             <label className="block space-y-1.5 text-sm font-medium">
-              <span>Phân loại</span>
+              <span>Tên tài liệu</span>
               <Input
-                placeholder="policy, contract, runbook"
-                value={metaDraft.category}
-                onChange={(e) => setMetaDraft({ ...metaDraft, category: e.target.value })}
+                required
+                maxLength={255}
+                placeholder="ten-tai-lieu.pdf"
+                value={metaDraft.title}
+                onChange={(e) => setMetaDraft({ ...metaDraft, title: e.target.value })}
               />
             </label>
             <label className="block space-y-1.5 text-sm font-medium">
-              <span>Thẻ (phân tách bằng dấu phẩy)</span>
+              <span>Phân loại</span>
+              <Select
+                value={metaDraft.category}
+                onChange={(e) => setMetaDraft({ ...metaDraft, category: e.target.value })}
+              >
+                <option value="">—</option>
+                {DOCUMENT_CATEGORIES.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
+                  </option>
+                ))}
+                {metaDraft.category &&
+                  !(DOCUMENT_CATEGORIES as readonly string[]).includes(metaDraft.category) && (
+                    <option value={metaDraft.category}>{metaDraft.category}</option>
+                  )}
+              </Select>
+            </label>
+            <label className="block space-y-1.5 text-sm font-medium">
+              <span>Thẻ</span>
               <Input
                 placeholder="hr, 2026, active"
                 value={metaDraft.tags}
@@ -658,7 +873,7 @@ export function DocumentsPage() {
                 Hủy
               </Button>
               <Button type="submit" disabled={busy}>
-                {busy && <Spinner />} Lưu metadata
+                {busy && <Spinner />} Lưu
               </Button>
             </div>
           </form>
@@ -669,7 +884,7 @@ export function DocumentsPage() {
       <Sheet
         open={sheetDoc?.mode === "acl"}
         onClose={() => setSheetDoc(null)}
-        title="Phân quyền chia sẻ (ACL)"
+        title="Phân quyền chia sẻ"
         description={sheetDoc?.doc.title}
       >
         {sheetDoc && (
@@ -692,7 +907,7 @@ export function DocumentsPage() {
             }}
           >
             <p className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground">
-              Chọn phòng ban hoặc thành viên trong tổ chức được phép tra cứu tài liệu này (chủ sở hữu và admin luôn có quyền đọc).
+              Chọn phòng ban hoặc thành viên trong tổ chức được phép tra cứu tài liệu này.
             </p>
 
             <div className="space-y-2">
@@ -738,30 +953,39 @@ export function DocumentsPage() {
                     onClick={() => setAclMembers([])}
                     className="cursor-pointer text-xs text-muted-foreground hover:text-foreground"
                   >
-                    Bỏ chọn hết
+                    Bỏ chọn
                   </button>
                 )}
               </div>
               <Input
                 value={memberSearch}
                 onChange={(e) => setMemberSearch(e.target.value)}
-                placeholder="Lọc theo phòng ban, vai trò hoặc ID…"
+                placeholder="Tìm theo tên, phòng ban hoặc vai trò…"
                 className="h-8 text-xs"
               />
-              {directory ? (
-                <div className="max-h-56 divide-y divide-border overflow-y-auto rounded-lg border border-border">
-                  {directory.members
-                    .filter((m) => {
-                      const q = memberSearch.trim().toLowerCase();
-                      if (!q) return true;
-                      return (
-                        m.department.toLowerCase().includes(q) ||
-                        m.role.toLowerCase().includes(q) ||
-                        m.id.toLowerCase().includes(q) ||
-                        m.subject.toLowerCase().includes(q)
-                      );
-                    })
-                    .map((member) => {
+              {directory ? (() => {
+                const q = memberSearch.trim().toLowerCase();
+                const shareableMembers = directory.members.filter((m) => {
+                  if (m.id === currentMemberId || m.id === sheetDoc.doc.owner_id) return false;
+                  if (!q) return true;
+                  return (
+                    (m.display_name || "").toLowerCase().includes(q) ||
+                    m.department.toLowerCase().includes(q) ||
+                    m.role.toLowerCase().includes(q) ||
+                    m.id.toLowerCase().includes(q) ||
+                    m.subject.toLowerCase().includes(q)
+                  );
+                });
+                if (shareableMembers.length === 0) {
+                  return (
+                    <p className="rounded-lg border border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                      Không có thành viên nào khác phù hợp.
+                    </p>
+                  );
+                }
+                return (
+                  <div className="max-h-56 divide-y divide-border overflow-y-auto rounded-lg border border-border">
+                    {shareableMembers.map((member) => {
                       const checked = aclMembers.includes(member.id);
                       return (
                         <label
@@ -775,22 +999,24 @@ export function DocumentsPage() {
                             className="h-4 w-4 accent-primary"
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 font-medium text-foreground">
-                              <span>{member.department}</span>
-                              <span className="text-muted-foreground">·</span>
+                            <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                              <span className="truncate font-semibold">
+                                {member.display_name || member.subject}
+                              </span>
+                              <Badge variant="secondary" className="text-[10px]">
+                                {member.department}
+                              </Badge>
                               <Badge variant="outline" className="text-[10px]">
                                 {member.role}
                               </Badge>
                             </div>
-                            <p className="truncate font-mono text-[11px] text-muted-foreground">
-                              {member.id}
-                            </p>
                           </div>
                         </label>
                       );
                     })}
-                </div>
-              ) : (
+                  </div>
+                );
+              })() : (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Spinner className="h-3.5 w-3.5" /> Đang tải danh sách thành viên…
                 </div>
@@ -802,12 +1028,118 @@ export function DocumentsPage() {
                 Hủy
               </Button>
               <Button type="submit" disabled={busy}>
-                {busy && <Spinner />} Lưu phân quyền
+                {busy && <Spinner />} Lưu
               </Button>
             </div>
           </form>
         )}
       </Sheet>
+      {/* Floating Bulk Action Bar (fixed bottom — zero table layout shift) */}
+      {selectedIds.length > 0 && (
+        <div
+          role="region"
+          aria-label="Thao tác hàng loạt"
+          className="fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-border bg-card/95 px-4 py-2.5 text-xs shadow-xl backdrop-blur-md"
+        >
+          <span className="whitespace-nowrap font-medium text-foreground">
+            Đã chọn <strong>{selectedIds.length}</strong> tài liệu
+          </span>
+          <div className="h-4 w-px bg-border" aria-hidden="true" />
+          <div className="flex items-center gap-1.5">
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => setBulkMetaOpen(true)}>
+              <Tag className="h-3.5 w-3.5" /> Chỉnh sửa
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={busy}
+              onClick={() => setBulkDeleteOpen(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Xóa
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              title="Bỏ chọn"
+              aria-label="Bỏ chọn tất cả"
+              onClick={() => setSelectedIds([])}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Metadata Sheet */}
+      <Sheet
+        open={bulkMetaOpen}
+        onClose={() => setBulkMetaOpen(false)}
+        title={`Chỉnh sửa cho ${selectedIds.length} tài liệu`}
+        description="Áp dụng đồng loạt phân loại, thẻ và ngày hiệu lực cho các tài liệu đã chọn."
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void applyBulkMetadata();
+          }}
+        >
+          <p className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground">
+            Tên tài liệu của từng tệp được giữ nguyên; các trường metadata sẽ cập nhật ngay lập tức mà không cần reindex.
+          </p>
+          <label className="block space-y-1.5 text-sm font-medium">
+            <span>Phân loại</span>
+            <Select
+              value={bulkMetaDraft.category}
+              onChange={(e) => setBulkMetaDraft({ ...bulkMetaDraft, category: e.target.value })}
+            >
+              <option value="">—</option>
+              {DOCUMENT_CATEGORIES.map((category) => (
+                <option key={category} value={category}>
+                  {category}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <label className="block space-y-1.5 text-sm font-medium">
+            <span>Thẻ</span>
+            <Input
+              placeholder="hr, 2026, active"
+              value={bulkMetaDraft.tags}
+              onChange={(e) => setBulkMetaDraft({ ...bulkMetaDraft, tags: e.target.value })}
+            />
+          </label>
+          <label className="block space-y-1.5 text-sm font-medium">
+            <span>Ngày hiệu lực</span>
+            <Input
+              type="date"
+              value={bulkMetaDraft.effective_date}
+              onChange={(e) => setBulkMetaDraft({ ...bulkMetaDraft, effective_date: e.target.value })}
+            />
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setBulkMetaOpen(false)}>
+              Hủy
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {busy && <Spinner />} Áp dụng
+            </Button>
+          </div>
+        </form>
+      </Sheet>
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        title={`Xóa ${selectedIds.length} tài liệu đã chọn?`}
+        description="Toàn bộ các tài liệu đã chọn cùng phiên bản của chúng sẽ bị vô hiệu hóa ngay lập tức và xóa khỏi chỉ mục tìm kiếm."
+        confirmLabel={`Xóa ${selectedIds.length} tài liệu`}
+        destructive
+        busy={busy}
+        onCancel={() => setBulkDeleteOpen(false)}
+        onConfirm={() => void applyBulkDelete()}
+      />
+
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Xóa tài liệu?"

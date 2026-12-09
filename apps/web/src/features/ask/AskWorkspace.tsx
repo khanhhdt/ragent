@@ -1,17 +1,19 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
-  ArrowRight,
+  ArrowUp,
   BookOpen,
   Check,
   Copy,
   FileText,
   History,
   MessageSquare,
-  Plus,
+  PanelLeft,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
   Square,
+  SquarePen,
   Trash2,
   X,
 } from "lucide-react";
@@ -31,9 +33,9 @@ import { cn, errorMessage, sourceMeta } from "@/lib/utils";
 import { MarkdownContent } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { EmptyState, ErrorAlert, Spinner } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/toast";
 import { ActiveFilterPills, countActiveFilters, EMPTY_FILTERS, FilterBar, type FilterState } from "./FilterBar";
@@ -60,7 +62,27 @@ function toApiFilters(state: FilterState): QueryFilters | undefined {
   return Object.keys(filters).length ? filters : undefined;
 }
 
-export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
+function formatRelativeTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const diffMs = Date.now() - date.getTime();
+  const diffMin = Math.floor(diffMs / 60_000);
+  if (diffMin < 1) return "Vừa xong";
+  if (diffMin < 60) return `${diffMin} phút trước`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} giờ trước`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 7) return `${diffDay} ngày trước`;
+  return date.toLocaleDateString("vi-VN");
+}
+
+export function AskWorkspace({
+  resetSignal,
+  isActive = true,
+}: {
+  resetSignal?: number;
+  isActive?: boolean;
+}) {
   const [mode, setMode] = useState<"chat" | "search">("chat");
   const [query, setQuery] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -69,9 +91,15 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [lastQuery, setLastQuery] = useState("");
+  const [lastFailedQuery, setLastFailedQuery] = useState<string | null>(null);
 
   const [showFilters, setShowFilters] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
+  const [showDesktopHistory, setShowDesktopHistory] = useState(
+    () => typeof window !== "undefined" && window.innerWidth >= 1280,
+  );
+  const [showMobileHistory, setShowMobileHistory] = useState(false);
+  const [historySearch, setHistorySearch] = useState("");
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -93,25 +121,35 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const loadFilterOptions = () => {
+  const loadFilterOptions = useCallback(() => {
     void Promise.all([
-      api<DocumentRow[]>("/v1/documents?limit=200").then((items) =>
-        setDocs(items.filter((item) => item.active_version_id)),
-      ),
+      api<DocumentRow[]>("/v1/documents?limit=200").then((items) => {
+        const ready = items.filter((item) => item.active_version_id);
+        setDocs(ready);
+        if (items.length < 200) {
+          const validIds = new Set(ready.map((item) => item.id));
+          setFilterState((prev) => {
+            const kept = prev.documentIds.filter((id) => validIds.has(id));
+            return kept.length === prev.documentIds.length ? prev : { ...prev, documentIds: kept };
+          });
+        }
+      }),
       api<Facets>("/v1/documents/facets").then(setFacets),
     ]).catch(() => undefined);
-  };
+  }, []);
 
-  const loadConversations = () => {
+  const loadConversations = useCallback(() => {
     void api<ConversationSummary[]>("/v1/conversations")
       .then(setConversations)
       .catch(() => undefined);
-  };
+  }, []);
 
   useEffect(() => {
-    loadFilterOptions();
-    loadConversations();
-  }, []);
+    if (isActive) {
+      loadFilterOptions();
+      loadConversations();
+    }
+  }, [isActive, loadFilterOptions, loadConversations]);
 
   useEffect(() => {
     if (resetSignal && resetSignal > 0) {
@@ -127,7 +165,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 176)}px`;
   }, [query]);
 
   const activeFilters = countActiveFilters(filterState);
@@ -141,6 +179,8 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
     setStreamStatus(null);
     setSelectedSource(null);
     setError("");
+    setShowMobileHistory(false);
+    setTimeout(() => textareaRef.current?.focus(), 0);
   }
 
   async function openConversation(conversationId: string) {
@@ -152,7 +192,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
       setTurns(history);
       setActiveConversationId(conversationId);
       setSelectedSource(null);
-      setShowHistory(false);
+      setShowMobileHistory(false);
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -181,12 +221,45 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
     setStreamStatus(null);
   }
 
-  async function runQuery(text: string) {
+  function openSourceSelection(next: SourceSelection) {
+    setSelectedSource(next);
+    if (typeof window !== "undefined" && window.innerWidth >= 1024 && window.innerWidth < 1536) {
+      setShowDesktopHistory(false);
+    }
+  }
+
+  function selectCitation(citation: Citation) {
+    openSourceSelection({
+      title: citation.title,
+      url: citation.url,
+      page: citation.page,
+      page_end: citation.page_end,
+      headings: citation.headings,
+      quote: citation.quote,
+    });
+  }
+
+  function selectHit(hit: Hit) {
+    openSourceSelection({
+      title: hit.title,
+      url: `/v1/documents/${hit.document_id}/versions/${hit.version_id}/content`,
+      page: hit.page,
+      page_end: hit.page_end,
+      headings: hit.headings,
+      quote: hit.text,
+      score: hit.score,
+    });
+  }
+
+  async function runQuery(text: string, overrideFilters?: FilterState) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
     setBusy(true);
     setError("");
-    const filters = toApiFilters(filterState);
+    setLastQuery(trimmed);
+    setLastFailedQuery(null);
+    setShowFilters(false);
+    const filters = toApiFilters(overrideFilters ?? filterState);
 
     try {
       if (mode === "chat") {
@@ -231,6 +304,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
       if (caught instanceof DOMException && caught.name === "AbortError") {
         return;
       }
+      setLastFailedQuery(trimmed);
       setError(errorMessage(caught));
     } finally {
       setBusy(false);
@@ -273,41 +347,179 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
     }
   }
 
-  function selectCitation(citation: Citation) {
-    setSelectedSource({
-      title: citation.title,
-      url: citation.url,
-      page: citation.page,
-      page_end: citation.page_end,
-      headings: citation.headings,
-      quote: citation.quote,
-    });
-  }
+  const filteredConversations = (() => {
+    const q = historySearch.trim().toLowerCase();
+    return q
+      ? conversations.filter((item) => item.title.toLowerCase().includes(q))
+      : conversations;
+  })();
 
-  function selectHit(hit: Hit) {
-    setSelectedSource({
-      title: hit.title,
-      url: `/v1/documents/${hit.document_id}/versions/${hit.version_id}/content`,
-      page: hit.page,
-      page_end: hit.page_end,
-      headings: hit.headings,
-      quote: hit.text,
-      score: hit.score,
-    });
+  function renderHistoryBody(inSheet = false) {
+    return (
+      <div className={cn("flex flex-col", !inSheet && "h-full min-h-0")}>
+        <div className={cn("space-y-2", inSheet ? "pb-3" : "p-3")}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full justify-start gap-2 bg-card"
+            onClick={startNewConversation}
+          >
+            <SquarePen className="h-3.5 w-3.5" /> Cuộc trò chuyện mới
+          </Button>
+          {conversations.length > 0 && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Tìm hội thoại…"
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className={cn(!inSheet && "flex-1 overflow-y-auto px-2 pb-3")}>
+          {loadingHistory ? (
+            <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+              <Spinner /> Đang tải hội thoại…
+            </div>
+          ) : conversations.length === 0 ? (
+            <div className="px-3 py-8 text-center">
+              <History className="mx-auto h-5 w-5 text-muted-foreground/60" />
+              <p className="mt-2 text-xs font-medium text-muted-foreground">Chưa có lịch sử</p>
+              <p className="mt-1 text-[11px] text-muted-foreground/75">
+                Các cuộc trò chuyện của bạn sẽ xuất hiện tại đây.
+              </p>
+            </div>
+          ) : filteredConversations.length === 0 ? (
+            <div className="px-3 py-8 text-center text-xs text-muted-foreground">
+              Không tìm thấy hội thoại phù hợp.
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              <p className="px-2.5 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground/80">
+                Gần đây ({filteredConversations.length})
+              </p>
+              {filteredConversations.map((item) => {
+                const active = item.id === activeConversationId;
+                return (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "group flex items-center gap-1 rounded-lg px-2.5 py-2 transition-colors",
+                      active
+                        ? "bg-accent text-accent-foreground"
+                        : "text-foreground/85 hover:bg-muted/70",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void openConversation(item.id)}
+                      className="min-w-0 flex-1 cursor-pointer text-left"
+                    >
+                      <p className="truncate text-xs font-medium leading-5">{item.title}</p>
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        {item.message_count} lượt · {formatRelativeTime(item.updated_at)}
+                      </p>
+                    </button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className={cn(
+                        "h-6 w-6 shrink-0 text-muted-foreground transition-opacity hover:bg-red-500/10 hover:text-red-600",
+                        active ? "opacity-100" : "opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100",
+                      )}
+                      aria-label={`Xóa hội thoại ${item.title}`}
+                      onClick={() => setDeleteConvTarget(item)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
   }
 
   return (
-    <div
-      className={cn(
-        "grid items-start gap-5",
-        selectedSource ? "xl:grid-cols-[minmax(0,1fr)_400px]" : "grid-cols-1",
+    <div className="flex h-full min-h-0 w-full overflow-hidden bg-background">
+      {/* Desktop collapsible conversation history sidebar */}
+      {showDesktopHistory && (
+        <aside className="hidden h-full w-64 shrink-0 flex-col border-r border-border bg-card/40 lg:flex">
+          <div className="flex h-12 shrink-0 items-center justify-between border-b border-border/60 px-3">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <History className="h-3.5 w-3.5 text-muted-foreground" />
+              Lịch sử hội thoại
+            </span>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 text-muted-foreground"
+              aria-label="Thu gọn lịch sử hội thoại"
+              title="Thu gọn lịch sử"
+              onClick={() => setShowDesktopHistory(false)}
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+          {renderHistoryBody()}
+        </aside>
       )}
-    >
-      <div className="flex min-w-0 flex-col gap-4">
-        <Card className="p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+
+      {/* Main chatbot column */}
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+        {/* Slim ChatGPT / Gemini style top toolbar */}
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3 backdrop-blur-sm sm:px-5">
+          <div className="flex min-w-0 items-center gap-2">
+            {/* Desktop history toggle */}
+            <Button
+              variant={showDesktopHistory ? "secondary" : "ghost"}
+              size="sm"
+              className="hidden h-8 gap-1.5 px-2.5 text-xs lg:inline-flex"
+              title={showDesktopHistory ? "Ẩn lịch sử hội thoại" : "Mở lịch sử hội thoại"}
+              onClick={() => {
+                const next = !showDesktopHistory;
+                setShowDesktopHistory(next);
+                if (next) loadConversations();
+              }}
+            >
+              <PanelLeft className="h-3.5 w-3.5" />
+              <span>Lịch sử</span>
+              {!showDesktopHistory && conversations.length > 0 && (
+                <span className="rounded-full bg-muted px-1.5 py-0.2 text-[10px] font-semibold text-muted-foreground">
+                  {conversations.length}
+                </span>
+              )}
+            </Button>
+
+            {/* Mobile history toggle */}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="inline-flex h-8 gap-1.5 px-2.5 text-xs lg:hidden"
+              onClick={() => {
+                setShowMobileHistory(true);
+                loadConversations();
+              }}
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Lịch sử</span>
+              {conversations.length > 0 && (
+                <span className="rounded-full bg-muted px-1.5 text-[10px] font-semibold text-muted-foreground">
+                  {conversations.length}
+                </span>
+              )}
+            </Button>
+
+            <div className="h-4 w-px bg-border/80" aria-hidden="true" />
+
+            {/* Mode selector pill */}
             <div
-              className="inline-flex rounded-lg bg-muted p-1"
+              className="inline-flex rounded-lg bg-muted p-0.5"
               role="group"
               aria-label="Chế độ tra cứu"
             >
@@ -316,7 +528,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                 aria-pressed={mode === "chat"}
                 onClick={() => setMode("chat")}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                   mode === "chat"
                     ? "bg-card text-foreground shadow-2xs"
                     : "text-muted-foreground hover:text-foreground",
@@ -329,7 +541,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                 aria-pressed={mode === "search"}
                 onClick={() => setMode("search")}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                   mode === "search"
                     ? "bg-card text-foreground shadow-2xs"
                     : "text-muted-foreground hover:text-foreground",
@@ -338,324 +550,466 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                 <Search className="h-3.5 w-3.5" /> Tìm kiếm
               </button>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setShowHistory(true);
-                  loadConversations();
-                }}
-              >
-                <History className="h-3.5 w-3.5" />
-                Lịch sử
-                {conversations.length > 0 && (
-                  <span className="ml-0.5 text-[11px] text-muted-foreground">({conversations.length})</span>
-                )}
-              </Button>
-              <Button
-                variant={showFilters || activeFilters > 0 ? "secondary" : "outline"}
-                size="sm"
-                aria-expanded={showFilters}
-                onClick={() => {
-                  const next = !showFilters;
-                  setShowFilters(next);
-                  if (next) loadFilterOptions();
-                }}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                Bộ lọc
-                {activeFilters > 0 && (
-                  <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
-                    {activeFilters}
-                  </span>
-                )}
-              </Button>
-              {activeFilters > 0 && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setFilterState(EMPTY_FILTERS)}
-                >
-                  <X className="h-3.5 w-3.5" /> Xóa lọc
-                </Button>
-              )}
-              {(turns.length > 0 || hits !== null) && (
-                <Button variant="outline" size="sm" onClick={startNewConversation}>
-                  <Plus className="h-3.5 w-3.5" /> Phiên mới
-                </Button>
-              )}
-            </div>
           </div>
 
-          {!showFilters && activeFilters > 0 && (
-            <ActiveFilterPills
-              docs={docs}
-              value={filterState}
-              onChange={setFilterState}
-            />
-          )}
-
-          {showFilters && (
-            <div className="mt-4">
-              <FilterBar
-                docs={docs}
-                facets={facets}
-                value={filterState}
-                onChange={setFilterState}
-              />
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
-            <label className="sr-only" htmlFor="rag-query-input">
-              Câu hỏi hoặc từ khóa
-            </label>
-            <textarea
-              ref={textareaRef}
-              id="rag-query-input"
-              rows={1}
-              value={query}
-              maxLength={2000}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={handleTextareaKeyDown}
-              placeholder={
-                mode === "chat"
-                  ? "Đặt câu hỏi liên quan tài liệu nội bộ…"
-                  : "Nhập từ khóa để tìm thông tin chính xác…"
-              }
-              className="min-h-11 max-h-40 flex-1 resize-none rounded-xl border border-input bg-background px-4 py-2.5 text-sm leading-6 text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-ring"
-            />
-            {busy && mode === "chat" ? (
-              <Button variant="destructive" size="lg" className="h-11" onClick={stopStreaming}>
-                <Square className="h-3.5 w-3.5 fill-current" /> Dừng
-              </Button>
-            ) : (
+          <div className="flex items-center gap-1.5">
+            {(turns.length > 0 || hits !== null || activeConversationId) && (
               <Button
-                type="submit"
-                size="lg"
-                className="h-11 px-5"
-                disabled={busy || !query.trim()}
+                variant="ghost"
+                size="sm"
+                className="h-8 gap-1.5 px-2.5 text-xs"
+                onClick={startNewConversation}
               >
-                {busy ? <Spinner /> : null}
-                {busy ? "Đang xử lý" : mode === "chat" ? "Hỏi ngay" : "Tìm kiếm"}
-                {!busy && <ArrowRight className="h-4 w-4" />}
+                <SquarePen className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Phiên mới</span>
               </Button>
             )}
-          </form>
+          </div>
+        </div>
 
-          {error && <ErrorAlert error={error} className="mt-3" />}
-        </Card>
+        {/* Scrollable chat / search canvas */}
+        <div className="flex-1 overflow-y-auto">
+          {mode === "chat" ? (
+            turns.length === 0 && !pendingQuestion ? (
+              <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center px-4 py-10 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-card text-foreground shadow-xs">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <h2 className="mt-5 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+                  Xin chào! Tôi có thể giúp gì hôm nay?
+                </h2>
+                <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-muted-foreground">
+                  Đặt câu hỏi về kho tài liệu nội bộ bạn được phép đọc. Mọi câu trả lời đều kèm trích dẫn đối chiếu từng trang.
+                </p>
 
-        {mode === "chat" && (
-          <div className="space-y-4">
-            {turns.length === 0 && !pendingQuestion ? (
-              <EmptyState
-                icon={<Sparkles className="h-5 w-5" />}
-                title="Tra cứu có trích dẫn từ kho tri thức nội bộ"
-                description="Mọi câu trả lời đều bám sát tài liệu bạn được phép đọc và đính kèm trích dẫn đối chiếu từng trang."
-                action={
-                  <div className="mt-2 flex flex-wrap justify-center gap-2">
-                    {SAMPLE_PROMPTS.map((sample) => (
-                      <button
-                        key={sample}
-                        type="button"
-                        onClick={() => void runQuery(sample)}
-                        className="cursor-pointer rounded-full border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-accent/60 hover:text-foreground"
-                      >
-                        {sample}
-                      </button>
-                    ))}
-                  </div>
-                }
-              />
+                <div className="mt-6 flex flex-wrap justify-center gap-2">
+                  {SAMPLE_PROMPTS.map((sample) => (
+                    <button
+                      key={sample}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void runQuery(sample)}
+                      className="cursor-pointer rounded-full border border-border bg-card px-4 py-2 text-sm text-foreground/90 shadow-2xs transition-all hover:border-primary/40 hover:bg-muted/70 disabled:opacity-50"
+                    >
+                      {sample}
+                    </button>
+                  ))}
+                </div>
+              </div>
             ) : (
-              <>
+              <div className="mx-auto w-full max-w-3xl space-y-8 px-4 py-6 sm:px-6">
                 {turns.map((turn, index) => (
-                  <Card key={index} className="overflow-hidden">
-                    <div className="border-b border-border/70 bg-muted/35 px-5 py-3.5">
-                      <div className="flex items-start gap-2.5">
-                        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground">
-                          B
-                        </span>
-                        <p className="text-sm font-medium leading-relaxed">{turn.question}</p>
+                  <div key={index} className="space-y-5">
+                    {/* User message bubble */}
+                    <div className="flex justify-end">
+                      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-muted px-4 py-2.5 text-sm leading-relaxed text-foreground whitespace-pre-wrap sm:max-w-[78%]">
+                        {turn.question}
                       </div>
                     </div>
-                    <div className="space-y-4 p-5">
-                      <div className="flex items-start gap-2.5">
-                        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground">
-                          <Sparkles className="h-3.5 w-3.5" />
-                        </span>
-                        <div className="min-w-0 flex-1 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                              {turn.response.status === "insufficient_evidence" && (
-                                <Badge variant="warning">Không đủ bằng chứng trong phạm vi</Badge>
-                              )}
-                              {turn.response.status === "chitchat" && (
-                                <Badge variant="secondary">Giao tiếp nhanh</Badge>
-                              )}
+
+                    {/* AI open borderless response */}
+                    <div className="flex items-start gap-3.5">
+                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-2xs">
+                        <Sparkles className="h-3.5 w-3.5" />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-3">
+                        {(turn.response.status === "insufficient_evidence" ||
+                          turn.response.status === "chitchat") && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {turn.response.status === "insufficient_evidence" && (
+                              <Badge variant="warning">Không đủ bằng chứng trong phạm vi</Badge>
+                            )}
+                            {turn.response.status === "chitchat" && (
+                              <Badge variant="secondary">Tự động</Badge>
+                            )}
+                          </div>
+                        )}
+
+                        <MarkdownContent content={turn.response.answer} />
+
+                        {turn.response.status === "insufficient_evidence" && activeFilters > 0 && !busy && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/45 px-3.5 py-2.5 text-xs text-muted-foreground">
+                            <span>
+                              Đang bật {activeFilters} bộ lọc metadata — có thể tài liệu liên quan nằm ngoài phạm vi lọc.
+                            </span>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="h-7 text-xs"
+                              onClick={() => {
+                                setFilterState(EMPTY_FILTERS);
+                                void runQuery(turn.question, EMPTY_FILTERS);
+                              }}
+                            >
+                              <RotateCcw className="h-3 w-3" /> Bỏ bộ lọc & hỏi lại
+                            </Button>
+                          </div>
+                        )}
+
+                        {/* Citations */}
+                        {turn.response.citations.length > 0 && (
+                          <div className="space-y-2 pt-1">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Nguồn trích dẫn ({turn.response.citations.length}) · bấm để đối chiếu
+                            </span>
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              {turn.response.citations.map((citation, cIndex) => {
+                                const active =
+                                  selectedSource?.url === citation.url &&
+                                  selectedSource?.quote === citation.quote;
+                                const meta = sourceMeta(
+                                  citation.page,
+                                  citation.page_end,
+                                  citation.headings,
+                                );
+                                return (
+                                  <button
+                                    type="button"
+                                    key={`${citation.chunk_id}-${cIndex}`}
+                                    onClick={() => selectCitation(citation)}
+                                    className={cn(
+                                      "flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors",
+                                      active
+                                        ? "border-primary bg-accent/70 shadow-2xs"
+                                        : "border-border bg-card/70 hover:border-primary/40 hover:bg-muted/60",
+                                    )}
+                                  >
+                                    <span className="mt-0.5 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-muted px-1 text-[11px] font-semibold text-foreground">
+                                      {cIndex + 1}
+                                    </span>
+                                    <span className="min-w-0 flex-1">
+                                      <strong className="block truncate text-xs font-semibold text-foreground">
+                                        {citation.title}
+                                      </strong>
+                                      {meta && (
+                                        <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+                                          {meta}
+                                        </span>
+                                      )}
+                                      <span className="mt-1 line-clamp-2 block text-xs text-muted-foreground">
+                                        “{citation.quote}”
+                                      </span>
+                                    </span>
+                                  </button>
+                                );
+                              })}
                             </div>
+                          </div>
+                        )}
+
+                        {/* Subtle ChatGPT/Gemini action bar */}
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                            onClick={() => void copyTurnAnswer(turn, index)}
+                          >
+                            {copiedTurnIndex === index ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                Đã sao chép
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" />
+                                Sao chép
+                              </>
+                            )}
+                          </Button>
+                          {turn.response.citations.length > 0 && !selectedSource && (
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-7 px-2 text-xs"
-                              onClick={() => void copyTurnAnswer(turn, index)}
+                              className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                              onClick={() => selectCitation(turn.response.citations[0])}
                             >
-                              {copiedTurnIndex === index ? (
-                                <>
-                                  <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                  Đã sao chép
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="h-3.5 w-3.5" />
-                                  Sao chép
-                                </>
-                              )}
+                              <FileText className="h-3.5 w-3.5" />
+                              Xem nguồn ({turn.response.citations.length})
                             </Button>
-                          </div>
-                          <MarkdownContent content={turn.response.answer} />
+                          )}
                         </div>
                       </div>
-
-                      {turn.response.citations.length > 0 && (
-                        <div className="space-y-2 border-t border-border/70 pt-3.5">
-                          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                            Nguồn trích dẫn ({turn.response.citations.length}) · bấm để đối chiếu
-                          </span>
-                          <div className="grid gap-2 sm:grid-cols-2">
-                            {turn.response.citations.map((citation, cIndex) => {
-                              const active =
-                                selectedSource?.url === citation.url &&
-                                selectedSource?.quote === citation.quote;
-                              const meta = sourceMeta(
-                                citation.page,
-                                citation.page_end,
-                                citation.headings,
-                              );
-                              return (
-                                <button
-                                  type="button"
-                                  key={`${citation.chunk_id}-${cIndex}`}
-                                  onClick={() => selectCitation(citation)}
-                                  className={cn(
-                                    "flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-left transition-colors",
-                                    active
-                                      ? "border-primary bg-accent/70"
-                                      : "border-border bg-muted/30 hover:border-primary/40 hover:bg-muted/60",
-                                  )}
-                                >
-                                  <FileText className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-                                  <span className="min-w-0 flex-1">
-                                    <strong className="block truncate text-xs font-semibold text-foreground">
-                                      [{cIndex + 1}] {citation.title}
-                                    </strong>
-                                    {meta && (
-                                      <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
-                                        {meta}
-                                      </span>
-                                    )}
-                                    <span className="mt-1 line-clamp-2 block text-xs text-muted-foreground">
-                                      “{citation.quote}”
-                                    </span>
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
                     </div>
-                  </Card>
+                  </div>
                 ))}
 
+                {/* Streaming / pending turn */}
                 {pendingQuestion && (
-                  <Card className="overflow-hidden">
-                    <div className="border-b border-border/70 bg-muted/35 px-5 py-3.5">
-                      <div className="flex items-start gap-2.5">
-                        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground">
-                          B
-                        </span>
-                        <p className="text-sm font-medium">{pendingQuestion}</p>
+                  <div className="space-y-5">
+                    <div className="flex justify-end">
+                      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-muted px-4 py-2.5 text-sm leading-relaxed text-foreground whitespace-pre-wrap sm:max-w-[78%]">
+                        {pendingQuestion}
                       </div>
                     </div>
-                    <div className="flex items-center gap-3 p-5 text-sm text-muted-foreground">
-                      <Spinner className="text-primary" />
-                      <span>
-                        {streamStatus?.stage === "generating"
-                          ? `Đang tổng hợp câu trả lời từ các đoạn tài liệu liên quan…`
-                          : "Đang lọc metadata & truy xuất dense vector + BM25…"}
-                      </span>
+                    <div className="flex items-start gap-3.5">
+                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-2xs">
+                        <Sparkles className="h-3.5 w-3.5 animate-pulse" />
+                      </div>
+                      <div className="flex items-center gap-2.5 pt-1 text-sm text-muted-foreground">
+                        <Spinner className="h-4 w-4 text-primary" />
+                        <span>
+                          {streamStatus?.stage === "generating"
+                            ? "Đang tổng hợp câu trả lời từ các đoạn tài liệu liên quan…"
+                            : "Đang lọc metadata & truy xuất dense vector + BM25…"}
+                        </span>
+                      </div>
                     </div>
-                  </Card>
+                  </div>
                 )}
-                <div ref={bottomRef} />
-              </>
-            )}
-          </div>
-        )}
 
-        {mode === "search" && (
-          <div className="space-y-3">
-            {hits === null ? (
-              <EmptyState
-                icon={<Search className="h-5 w-5" />}
-                title="Tìm kiếm ngữ nghĩa & từ khóa"
-                description="Kết hợp dense vector và BM25 trong phạm vi quyền đọc và bộ lọc metadata bạn chọn."
-              />
-            ) : hits.length === 0 ? (
-              <EmptyState
-                icon={<BookOpen className="h-5 w-5" />}
-                title="Không có kết quả phù hợp"
-                description="Thử mở rộng bộ lọc metadata hoặc kiểm tra lại từ khóa tìm kiếm."
-              />
-            ) : (
-              hits.map((hit, idx) => {
-                const active =
-                  selectedSource?.title === hit.title && selectedSource?.quote === hit.text;
-                const meta = sourceMeta(hit.page, hit.page_end, hit.headings);
-                return (
-                  <Card
-                    key={hit.chunk_id}
-                    className={cn(
-                      "cursor-pointer p-4 transition-colors hover:border-primary/40",
-                      active && "border-primary bg-accent/35",
-                    )}
-                    onClick={() => selectHit(hit)}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <FileText className="h-4 w-4 shrink-0 text-primary" />
-                        <span className="truncate text-sm font-semibold">
-                          #{idx + 1} · {hit.title}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {meta && <Badge variant="secondary">{meta}</Badge>}
-                        {typeof hit.score === "number" && (
-                          <Badge variant="default">{hit.score.toFixed(2)}</Badge>
+                <div ref={bottomRef} className="h-2" />
+              </div>
+            )
+          ) : (
+            /* Search mode */
+            <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-6 sm:px-6">
+              {hits === null ? (
+                <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-card text-foreground shadow-xs">
+                    <Search className="h-5 w-5" />
+                  </div>
+                  <h2 className="mt-5 text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+                    Tìm kiếm ngữ nghĩa & từ khóa
+                  </h2>
+                  <p className="mt-2 max-w-md text-sm text-muted-foreground">
+                    Kết hợp dense vector và BM25 trong phạm vi quyền đọc và bộ lọc metadata bạn chọn để trả về đoạn văn gốc.
+                  </p>
+                </div>
+              ) : hits.length === 0 ? (
+                <div className="flex flex-1 items-center justify-center py-10">
+                  <EmptyState
+                    icon={<BookOpen className="h-5 w-5" />}
+                    title="Không có kết quả phù hợp"
+                    description="Thử mở rộng bộ lọc metadata hoặc kiểm tra lại từ khóa tìm kiếm."
+                    action={
+                      activeFilters > 0 && lastQuery ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setFilterState(EMPTY_FILTERS);
+                            void runQuery(lastQuery, EMPTY_FILTERS);
+                          }}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" /> Bỏ bộ lọc & tìm lại
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>
+                      Tìm thấy <strong className="text-foreground">{hits.length}</strong> đoạn phù hợp cho “{lastQuery}”
+                    </span>
+                    <span>Bấm vào đoạn kết quả để xem nguồn gốc</span>
+                  </div>
+                  {hits.map((hit, idx) => {
+                    const active =
+                      selectedSource?.title === hit.title && selectedSource?.quote === hit.text;
+                    const meta = sourceMeta(hit.page, hit.page_end, hit.headings);
+                    return (
+                      <button
+                        key={hit.chunk_id}
+                        type="button"
+                        onClick={() => selectHit(hit)}
+                        className={cn(
+                          "block w-full cursor-pointer rounded-xl border bg-card p-4 text-left transition-colors hover:border-primary/40",
+                          active ? "border-primary bg-accent/35 shadow-2xs" : "border-border",
                         )}
-                      </div>
-                    </div>
-                    <p className="mt-2.5 line-clamp-4 text-sm leading-relaxed text-muted-foreground whitespace-pre-line">
-                      {hit.text}
-                    </p>
-                  </Card>
-                );
-              })
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <FileText className="h-4 w-4 shrink-0 text-primary" />
+                            <span className="truncate text-sm font-semibold text-foreground">
+                              #{idx + 1} · {hit.title}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {meta && <Badge variant="secondary">{meta}</Badge>}
+                            {typeof hit.score === "number" && (
+                              <Badge variant="default">{hit.score.toFixed(2)}</Badge>
+                            )}
+                          </div>
+                        </div>
+                        <p className="mt-2.5 line-clamp-4 text-sm leading-relaxed text-muted-foreground whitespace-pre-line">
+                          {hit.text}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom-anchored ChatGPT / Gemini style composer */}
+        <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/85 px-3 pb-3 pt-2 sm:px-6">
+          <div className="mx-auto w-full max-w-3xl space-y-2">
+            {error && (
+              <div className="flex flex-wrap items-center gap-2">
+                <ErrorAlert error={error} className="flex-1" />
+                {lastFailedQuery && !busy && (
+                  <Button variant="outline" size="sm" onClick={() => void runQuery(lastFailedQuery)}>
+                    <RotateCcw className="h-3.5 w-3.5" /> Thử lại
+                  </Button>
+                )}
+              </div>
             )}
+
+            {!showFilters && activeFilters > 0 && (
+              <ActiveFilterPills
+                docs={docs}
+                value={filterState}
+                onChange={setFilterState}
+                className="mt-0"
+              />
+            )}
+
+            {showFilters && (
+              <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-lg">
+                <div className="flex items-center justify-between border-b border-border/70 px-4 py-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+                    Bộ lọc phạm vi tìm kiếm
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {activeFilters > 0 && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => setFilterState(EMPTY_FILTERS)}
+                      >
+                        Xóa lọc
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      aria-label="Đóng bộ lọc"
+                      onClick={() => setShowFilters(false)}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+                <div className="max-h-[42vh] overflow-y-auto p-3">
+                  <FilterBar
+                    docs={docs}
+                    facets={facets}
+                    value={filterState}
+                    onChange={setFilterState}
+                    className="border-0 bg-transparent p-1"
+                  />
+                </div>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleSubmit}
+              className="rounded-2xl border border-border bg-card shadow-sm transition-shadow focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/15"
+            >
+              <label className="sr-only" htmlFor="rag-query-input">
+                Câu hỏi hoặc từ khóa
+              </label>
+              <textarea
+                ref={textareaRef}
+                id="rag-query-input"
+                rows={1}
+                value={query}
+                maxLength={2000}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleTextareaKeyDown}
+                placeholder={
+                  mode === "chat"
+                    ? "Hỏi bất cứ điều gì về tài liệu nội bộ…"
+                    : "Nhập từ khóa để tìm đoạn văn gốc…"
+                }
+                className="min-h-[46px] max-h-44 w-full resize-none bg-transparent px-4 pb-1.5 pt-3 text-sm leading-6 text-foreground placeholder:text-muted-foreground/75 focus:outline-none"
+              />
+              <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant={showFilters || activeFilters > 0 ? "secondary" : "ghost"}
+                    size="sm"
+                    aria-expanded={showFilters}
+                    className="h-8 gap-1.5 rounded-full px-3 text-xs"
+                    onClick={() => {
+                      const next = !showFilters;
+                      setShowFilters(next);
+                      if (next) loadFilterOptions();
+                    }}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>Bộ lọc</span>
+                    {activeFilters > 0 && (
+                      <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+                        {activeFilters}
+                      </span>
+                    )}
+                  </Button>
+                  {activeFilters > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                      onClick={() => setFilterState(EMPTY_FILTERS)}
+                    >
+                      <X className="h-3.5 w-3.5" /> Xóa lọc
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {busy && mode === "chat" ? (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="icon"
+                      className="h-8 w-8 rounded-full"
+                      aria-label="Dừng tạo câu trả lời"
+                      title="Dừng"
+                      onClick={stopStreaming}
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    </Button>
+                  ) : (
+                    <Button
+                      type="submit"
+                      size="icon"
+                      className="h-8 w-8 rounded-full"
+                      disabled={busy || !query.trim()}
+                      aria-label={mode === "chat" ? "Gửi câu hỏi" : "Tìm kiếm"}
+                      title={mode === "chat" ? "Gửi (Enter)" : "Tìm kiếm (Enter)"}
+                    >
+                      {busy ? <Spinner className="h-3.5 w-3.5" /> : <ArrowUp className="h-4 w-4" />}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </form>
+
+            <p className="text-center text-[11px] text-muted-foreground/75">
+              Ragent chỉ trả lời dựa trên tài liệu bạn được phép đọc · Enter để gửi, Shift + Enter để xuống dòng
+            </p>
           </div>
-        )}
+        </div>
       </div>
 
-      {/* Desktop sticky split-pane preview */}
+      {/* Desktop full-height right split-pane preview */}
       {selectedSource && (
-        <div className="hidden xl:sticky xl:top-20 xl:block xl:h-[calc(100vh-6.5rem)]">
+        <div className="hidden h-full w-[390px] shrink-0 border-l border-border xl:block">
           <SourcePreviewPane
             selection={selectedSource}
             onClose={() => setSelectedSource(null)}
+            embedded
           />
         </div>
       )}
@@ -672,80 +1026,24 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
             <SourcePreviewPane
               selection={selectedSource}
               onClose={() => setSelectedSource(null)}
+              embedded
+              hideHeader
             />
           )}
         </Sheet>
       </div>
 
-      {/* Conversation history sheet */}
-      <Sheet
-        open={showHistory}
-        onClose={() => setShowHistory(false)}
-        title="Lịch sử hội thoại"
-        description="Các cuộc trò chuyện gần đây của bạn (tự động ẩn nội dung đã bị thu hồi quyền)."
-      >
-        <div className="space-y-3">
-          <Button
-            variant="outline"
-            size="sm"
-            className="w-full"
-            onClick={() => {
-              startNewConversation();
-              setShowHistory(false);
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" /> Bắt đầu cuộc hội thoại mới
-          </Button>
-          {loadingHistory ? (
-            <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
-              <Spinner /> Đang tải hội thoại…
-            </div>
-          ) : conversations.length === 0 ? (
-            <EmptyState
-              icon={<History className="h-5 w-5" />}
-              title="Chưa có lịch sử"
-              description="Các câu hỏi bạn đặt ở chế độ Hỏi đáp sẽ được lưu tại đây."
-            />
-          ) : (
-            <div className="space-y-2">
-              {conversations.map((item) => {
-                const isActive = item.id === activeConversationId;
-                return (
-                  <div
-                    key={item.id}
-                    className={cn(
-                      "group flex items-start justify-between gap-2 rounded-xl border p-3 transition-colors",
-                      isActive
-                        ? "border-primary bg-accent/60"
-                        : "border-border bg-card hover:border-primary/40 hover:bg-muted/40",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void openConversation(item.id)}
-                      className="min-w-0 flex-1 cursor-pointer text-left"
-                    >
-                      <p className="line-clamp-2 text-sm font-medium text-foreground">{item.title}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {item.message_count} lượt hỏi · {new Date(item.updated_at).toLocaleString("vi-VN")}
-                      </p>
-                    </button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 shrink-0 text-muted-foreground hover:bg-red-500/10 hover:text-red-600"
-                      aria-label={`Xóa hội thoại ${item.title}`}
-                      onClick={() => setDeleteConvTarget(item)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </Sheet>
+      {/* Mobile conversation history sheet */}
+      <div className="lg:hidden">
+        <Sheet
+          open={showMobileHistory}
+          onClose={() => setShowMobileHistory(false)}
+          title="Lịch sử hội thoại"
+          description="Các cuộc trò chuyện gần đây của bạn (tự động ẩn nội dung đã bị thu hồi quyền)."
+        >
+          {renderHistoryBody(true)}
+        </Sheet>
+      </div>
 
       <ConfirmDialog
         open={Boolean(deleteConvTarget)}

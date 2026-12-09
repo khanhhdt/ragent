@@ -7,15 +7,21 @@ from uuid import UUID
 from fastapi import APIRouter, File, Form, Header, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import func, literal, select, union_all
+from sqlalchemy import exists, func, literal, or_, select, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ragent.contracts import ACLRequest, DocumentAccepted, DocumentMetadataRequest, JobAccepted
 from ragent.ingestion.documents import InvalidDocument, upload_metadata
-from ragent.ingestion.persistence import IdempotencyConflict, retire_document, save_document, set_document_metadata
+from ragent.ingestion.persistence import (
+    IdempotencyConflict,
+    retire_document,
+    save_document,
+    set_document_metadata,
+    unique_document_title,
+)
 from ragent.jobs import enqueue
-from ragent.models import Document, DocumentGrant, DocumentTag, DocumentVersion, Job, Member, SourceDocument
+from ragent.models import Document, DocumentGrant, DocumentTag, DocumentVersion, Job, Member, SourceDocument, utc_time
 from ragent.security import permitted_versions, readable_documents
 
 
@@ -226,7 +232,8 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             display_version = active or latest
             can_manage = member.role == "admin" or member.id == doc.owner_id
             item = {
-                "id": doc.id, "title": doc.title, "active_version_id": doc.active_version_id,
+                "id": doc.id, "owner_id": doc.owner_id, "title": doc.title,
+                "active_version_id": doc.active_version_id,
                 "latest_version_id": doc.latest_version_id, "status": latest.status if latest else "queued",
                 "can_manage": can_manage,
                 "media_type": display_version.media_type if display_version else None,
@@ -234,6 +241,8 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
                 "category": doc.category,
                 "tags": sorted(tags_by_doc.get(doc.id, ())),
                 "effective_date": doc.effective_date.isoformat() if doc.effective_date else None,
+                "created_at": utc_time(doc.created_at).isoformat() if doc.created_at else None,
+                "updated_at": utc_time(doc.updated_at).isoformat() if doc.updated_at else None,
             }
             if can_manage:
                 if latest and latest.status == "failed":
@@ -289,14 +298,82 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             "media_types": media_types,
         }
 
+    @router.get("/v1/documents/summary")
+    def document_summary(db: DB, member: Actor):
+        criteria = readable_documents(member)
+        rows = db.execute(
+            select(
+                Document.active_version_id.is_not(None),
+                DocumentVersion.status,
+                func.count(Document.id),
+            )
+            .select_from(Document)
+            .outerjoin(DocumentVersion, Document.latest_version_id == DocumentVersion.id)
+            .where(*criteria)
+            .group_by(Document.active_version_id.is_not(None), DocumentVersion.status)
+        )
+        counts = {"total": 0, "ready": 0, "processing": 0, "queued": 0, "failed": 0}
+        for has_active, latest_status, amount in rows:
+            counts["total"] += amount
+            if has_active:
+                counts["ready"] += amount
+            bucket = latest_status or "queued"
+            if bucket in {"processing", "queued", "failed"}:
+                counts[bucket] += amount
+        return counts
+
     @router.get("/v1/documents")
-    def list_documents(db: DB, member: Actor, response: Response, offset: int = 0, limit: int = 100):
+    def list_documents(
+        db: DB,
+        member: Actor,
+        response: Response,
+        offset: int = 0,
+        limit: int = 100,
+        q: str | None = None,
+        status: str | None = None,
+    ):
         page_offset = max(0, offset)
         page_limit = min(200, max(1, limit))
-        criteria = readable_documents(member)
+        criteria = list(readable_documents(member))
+        search = q.strip().casefold() if q and q.strip() else None
+        if search:
+            escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            criteria.append(or_(
+                func.lower(Document.title).like(pattern, escape="\\"),
+                func.lower(Document.category).like(pattern, escape="\\"),
+                exists().where(
+                    DocumentTag.document_id == Document.id,
+                    func.lower(DocumentTag.tag).like(pattern, escape="\\"),
+                ),
+                exists().where(
+                    SourceDocument.document_id == Document.id,
+                    SourceDocument.tenant_id == member.tenant_id,
+                    func.lower(SourceDocument.source_id).like(pattern, escape="\\"),
+                ),
+            ))
+
+        status_filter = status.strip().lower() if status and status.strip() else None
+        if status_filter and status_filter != "all":
+            if status_filter == "ready":
+                criteria.append(Document.active_version_id.is_not(None))
+            elif status_filter == "queued":
+                criteria.append(or_(
+                    Document.latest_version_id.is_(None),
+                    exists().where(
+                        DocumentVersion.id == Document.latest_version_id,
+                        DocumentVersion.status == "queued",
+                    ),
+                ))
+            else:
+                criteria.append(exists().where(
+                    DocumentVersion.id == Document.latest_version_id,
+                    DocumentVersion.status == status_filter,
+                ))
+
         total = db.scalar(select(func.count()).select_from(Document).where(*criteria)) or 0
         documents = list(db.scalars(select(Document).where(*criteria).order_by(
-            Document.title, Document.id
+            Document.updated_at.desc(), Document.created_at.desc(), Document.id.desc()
         ).offset(page_offset).limit(page_limit)))
         response.headers["X-Total-Count"] = str(total)
         if page_offset + len(documents) < total:
@@ -307,9 +384,43 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
     def status_document(doc_id: UUID, db: DB, member: Actor):
         return document_status(db, visible_document(db, member, doc_id), member)
 
+    @router.get("/v1/documents/{doc_id}/versions")
+    def list_versions(doc_id: UUID, db: DB, member: Actor):
+        doc = visible_document(db, member, doc_id)
+        rows = list(db.scalars(
+            select(DocumentVersion).where(
+                DocumentVersion.document_id == doc.id,
+                DocumentVersion.status != "deleted",
+            )
+        ))
+        order_rank = {"ready": 0, "processing": 1, "queued": 2, "archived": 3, "superseded": 4, "failed": 5}
+        rows.sort(
+            key=lambda v: (
+                0 if v.id == doc.active_version_id else 1,
+                0 if v.id == doc.latest_version_id else 1,
+                order_rank.get(v.status, 9),
+                v.id,
+            )
+        )
+        return [
+            {
+                "id": v.id,
+                "filename": v.filename,
+                "media_type": v.media_type,
+                "status": v.status,
+                "is_active": v.id == doc.active_version_id,
+                "is_latest": v.id == doc.latest_version_id,
+                "content_hash": v.content_hash[:12],
+                "url": f"/v1/documents/{doc.id}/versions/{v.id}/content" if v.status in {"ready", "archived"} else None,
+            }
+            for v in rows
+        ]
+
     @router.patch("/v1/documents/{doc_id}/metadata")
     def update_metadata(doc_id: UUID, payload: DocumentMetadataRequest, db: DB, member: Actor):
         doc = mutable_document(db, member, doc_id)
+        if payload.title is not None and payload.title != doc.title:
+            doc.title = unique_document_title(db, member.tenant_id, payload.title, exclude_doc_id=doc.id)
         set_document_metadata(
             db, doc, category=payload.category, tags=payload.tags, effective_date=payload.effective_date,
         )
@@ -329,8 +440,9 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         )))
         if member_ids != valid_members or departments != valid_departments:
             raise HTTPException(422, "ACL grants must belong to the same tenant")
+        effective_members = member_ids - {doc.owner_id}
         target = {(kind, value) for kind, values in (
-            ("member", member_ids), ("department", departments),
+            ("member", effective_members), ("department", departments),
         ) for value in values}
         current = {
             (grant.kind, grant.grantee): grant for grant in db.scalars(

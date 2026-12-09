@@ -527,9 +527,9 @@ def test_list_documents_avoids_n_plus_one_queries_and_returns_pagination_headers
             headers=headers,
             files={"file": (f"doc-{idx:02d}.txt", f"Document body {idx}".encode(), "text/plain")},
         ).raise_for_status().json())
-    # Mark doc-00.txt (guaranteed on page 1) failed to ensure batch error query stays O(1).
+    # Mark newest uploaded doc (guaranteed on page 1) failed to ensure batch error query stays O(1).
     with env.db.begin() as db:
-        first_job = db.scalar(select(Job).where(Job.kind == "ingest", Job.target_id == uploaded[0]["version_id"]))
+        first_job = db.scalar(select(Job).where(Job.kind == "ingest", Job.target_id == uploaded[-1]["version_id"]))
         first_job.status = "failed"
         first_job.error = "simulated_error"
         db.get(DocumentVersion, first_job.target_id).status = "failed"

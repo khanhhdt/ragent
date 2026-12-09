@@ -39,6 +39,7 @@ class Member(Base):
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
     issuer: Mapped[str] = mapped_column(String(400))
     subject: Mapped[str] = mapped_column(String(255))
+    display_name: Mapped[str | None] = mapped_column(String(120))
     department: Mapped[str] = mapped_column(String(100))
     role: Mapped[str] = mapped_column(String(20))
     active: Mapped[bool] = mapped_column(default=True)
@@ -50,6 +51,7 @@ class Document(Base):
         UniqueConstraint("tenant_id", "owner_id", "idempotency_key", name="uq_documents_idempotency"),
         Index("ix_documents_tenant_category", "tenant_id", "category"),
         Index("ix_documents_tenant_effective_date", "tenant_id", "effective_date"),
+        Index("ix_documents_tenant_updated", "tenant_id", "updated_at", "created_at"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
@@ -60,6 +62,8 @@ class Document(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
     active_version_id: Mapped[str | None] = mapped_column(String(36))
     latest_version_id: Mapped[str | None] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     deleted: Mapped[bool] = mapped_column(default=False)
 
 

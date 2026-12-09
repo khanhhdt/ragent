@@ -44,10 +44,12 @@ export function ActiveFilterPills({
   docs,
   value,
   onChange,
+  className,
 }: {
   docs: DocumentRow[];
   value: FilterState;
   onChange: (next: FilterState) => void;
+  className?: string;
 }) {
   const docTitleById = new Map(docs.map((d) => [d.id, d.title]));
   const pills: { key: string; label: string; remove: () => void }[] = [];
@@ -112,7 +114,7 @@ export function ActiveFilterPills({
   if (pills.length === 0) return null;
 
   return (
-    <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Bộ lọc đang áp dụng">
+    <div className={cn("mt-3 flex flex-wrap items-center gap-1.5", className)} aria-label="Bộ lọc đang áp dụng">
       <span className="text-[11px] font-medium text-muted-foreground">Đang lọc:</span>
       {pills.map((pill) => (
         <span
@@ -164,11 +166,13 @@ export function FilterBar({
   facets,
   value,
   onChange,
+  className,
 }: {
   docs: DocumentRow[];
   facets: Facets;
   value: FilterState;
   onChange: (next: FilterState) => void;
+  className?: string;
 }) {
   const [docSearch, setDocSearch] = useState("");
   const visibleDocs = docSearch.trim()
@@ -176,7 +180,7 @@ export function FilterBar({
     : docs;
 
   return (
-    <div className="grid gap-4 rounded-xl border border-border bg-muted/45 p-4 text-sm">
+    <div className={cn("grid gap-4 rounded-xl border border-border bg-muted/45 p-4 text-sm", className)}>
       {docs.length > 0 && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">

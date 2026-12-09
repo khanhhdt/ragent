@@ -45,16 +45,20 @@ def seed(settings: Settings, services, external_llm: bool):
         for name, tenant_name, department, role in DEMO_USERS:
             subject = demo_id("subject", name)
             member_id = demo_id("membership", name)
-            if db.get(Member, member_id) is None:
+            existing = db.get(Member, member_id)
+            if existing is None:
                 db.add(Member(
                     id=member_id, tenant_id=demo_id("tenant", tenant_name), issuer=settings.oidc_issuer,
-                    subject=subject, department=department, role=role, active=True,
+                    subject=subject, display_name=name, department=department, role=role, active=True,
                 ))
+            elif not existing.display_name:
+                existing.display_name = name
 
 
 class IdentityEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
     subject: str = Field(min_length=1, max_length=255)
+    display_name: str | None = Field(default=None, max_length=120)
     department: Department
     role: Literal["employee", "manager", "admin", "operator"]
     active: bool = True
@@ -98,6 +102,8 @@ def sync_identities(services, manifest: IdentityManifest):
             current = existing.pop(row.subject, None)
             if current:
                 current.active, current.department, current.role = row.active, row.department, row.role
+                if row.display_name:
+                    current.display_name = row.display_name
             else:
                 db.add(Member(tenant_id=tenant_id, issuer=settings.oidc_issuer, **row.model_dump()))
         for current in existing.values():

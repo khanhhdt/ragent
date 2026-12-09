@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from typing_extensions import Annotated
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 Department = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
@@ -64,6 +65,7 @@ class MetadataFilter(BaseModel):
 
 class DocumentMetadataRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    title: Title | None = None
     category: Category | None = None
     tags: list[Tag] = Field(default_factory=list, max_length=50)
     effective_date: date | None = None

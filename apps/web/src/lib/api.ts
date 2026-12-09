@@ -29,7 +29,7 @@ async function authorizedFetch(path: string, init?: RequestInit) {
   if (init?.body && typeof init.body === "string") {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch(path, { ...init, headers });
+  const response = await fetch(path, { cache: "no-store", ...init, headers });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new Error(typeof data.detail === "string" ? data.detail : `Yêu cầu thất bại (${response.status}).`);

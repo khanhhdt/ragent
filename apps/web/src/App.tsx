@@ -84,6 +84,10 @@ export function App() {
   const [askResetSignal, setAskResetSignal] = useState(0);
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"));
+  const isMac = useMemo(
+    () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent),
+    [],
+  );
 
   const toggleTheme = () => {
     setDark((prev) => {
@@ -360,12 +364,21 @@ export function App() {
             <Button
               variant="outline"
               size="sm"
-              className="hidden text-muted-foreground sm:inline-flex"
+              className="hidden gap-2 border-border bg-card text-foreground shadow-2xs hover:bg-muted/70 sm:inline-flex"
+              title="Mở bảng phím tắt nhanh (Ctrl + K hoặc Cmd + K)"
               onClick={() => setCmdOpen(true)}
             >
-              <Command className="h-3.5 w-3.5" />
-              <span>Tìm nhanh</span>
-              <kbd className="ml-1 rounded border border-border bg-muted px-1 py-0.2 text-[10px]">⌘K</kbd>
+              <Command className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Phím tắt</span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded-md border border-input bg-muted px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground shadow-2xs">
+                  {isMac ? "Cmd" : "Ctrl"}
+                </kbd>
+                <span className="text-[11px] text-muted-foreground">+</span>
+                <kbd className="rounded-md border border-input bg-muted px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground shadow-2xs">
+                  K
+                </kbd>
+              </span>
             </Button>
             <Button
               variant="ghost"
@@ -380,16 +393,22 @@ export function App() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          {currentNav?.description && (
+        <main
+          className={cn(
+            tab === "ask"
+              ? "flex h-[calc(100vh-3.5rem)] w-full flex-col overflow-hidden"
+              : "mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6 lg:px-8",
+          )}
+        >
+          {tab !== "ask" && currentNav?.description && (
             <p className="mb-5 text-sm text-muted-foreground">{currentNav.description}</p>
           )}
           {profile.features.rag && (
-            <div hidden={tab !== "ask"}>
-              <AskWorkspace resetSignal={askResetSignal} />
+            <div hidden={tab !== "ask"} className="h-full min-h-0">
+              <AskWorkspace resetSignal={askResetSignal} isActive={tab === "ask"} />
             </div>
           )}
-          {tab === "docs" && <DocumentsPage />}
+          {tab === "docs" && <DocumentsPage currentMemberId={profile.id} />}
           {profile.features.agent && (
             <div hidden={tab !== "agent"}>
               <AgentPage />

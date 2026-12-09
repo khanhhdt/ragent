@@ -91,7 +91,7 @@ export function CommandMenu({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Tìm nhanh màn hình hoặc thao tác…"
+            placeholder="Phím tắt màn hình hoặc thao tác…"
             className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
           <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">ESC</kbd>
@@ -125,6 +125,10 @@ export function CommandMenu({
               </button>
             ))
           )}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/40 px-4 py-2 text-[11px] text-muted-foreground">
+          <span>↑↓ Di chuyển · Enter Chọn · ESC Đóng</span>
+          <span className="font-mono">Ctrl + K / Cmd + K</span>
         </div>
       </div>
     </div>
