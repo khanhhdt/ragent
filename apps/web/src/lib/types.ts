@@ -169,10 +169,30 @@ export type Run = {
   knowledge?: { title: string; url: string }[];
 };
 
+export type EvaluationDatasetInfo = {
+  id: string;
+  version: string;
+  description?: string;
+  cases: number;
+  test_cases: number;
+  chitchat_cases: number;
+};
+
 export type EvaluationVariant = {
   metrics: Record<string, number>;
   denominators?: Record<string, number>;
-  failures?: { id: string; type: string; language?: string }[];
+  by_category?: Record<string, Record<string, number>>;
+  failures?: { id: string; type: string; category?: string; language?: string }[];
+};
+
+export type EvaluationRouterResult = {
+  enabled: boolean;
+  cases: number;
+  positives?: number;
+  negatives?: number;
+  threshold?: number | null;
+  metrics: Record<string, number>;
+  failures?: { id: string; type: string; text: string; expected?: string; got?: string; got_intent?: string; score?: number }[];
 };
 
 export type EvaluationResult = {
@@ -180,6 +200,7 @@ export type EvaluationResult = {
   split?: string;
   cases?: number;
   configuration?: Record<string, string | number | null>;
+  router?: EvaluationRouterResult;
   variants?: Record<string, EvaluationVariant>;
 };
 
@@ -192,4 +213,5 @@ export type Evaluation = {
 
 export type StreamStatus =
   | { stage: "retrieving" }
-  | { stage: "generating"; candidates: number };
+  | { stage: "generating"; candidates: number }
+  | { stage: "verifying" };

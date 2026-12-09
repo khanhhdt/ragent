@@ -447,6 +447,96 @@ class RAG:
         span.set_attribute("rag.outcome_status", status)
         span.set_attribute("rag.outcome_reason", reason)
 
+    def _prepare_answer_context(
+        self,
+        db: Session,
+        member: Member,
+        chunks: list[Chunk],
+        *,
+        preverified_versions: set[str] | None = None,
+    ) -> list[Chunk]:
+        allowed = (
+            preverified_versions
+            if preverified_versions is not None
+            else permitted_versions(db, member, [chunk.version_id for chunk in chunks], active_only=True)
+        )
+        context, budget = self._select_primary_context(chunks, allowed, 12_000)
+        if not context:
+            self._record_outcome("insufficient_evidence", "no_context")
+            return []
+        context = self._expand_and_order_context(member, allowed, context, budget)
+        if self.settings.uses_external_llm:
+            tenant = db.get(Tenant, member.tenant_id, populate_existing=True)
+            if not tenant.allow_external_llm:
+                raise ProviderForbidden("Tenant policy forbids external model calls")
+        return context
+
+    def _finalize_grounding(
+        self,
+        db: Session,
+        member: Member,
+        context: list[Chunk],
+        output,
+    ) -> tuple[ChatResult, list[str]]:
+        unsupported = ChatResult(
+            status="insufficient_evidence",
+            answer="Không tìm thấy đủ bằng chứng trong các tài liệu bạn được phép truy cập.",
+        )
+        has_claims = bool(getattr(output, "claims", None))
+        answer_text = (getattr(output, "answer", "") or "").strip()
+        raw_citations = list(getattr(output, "citations", None) or [])
+        has_answer_citations = bool(answer_text and raw_citations)
+        if output.status != "answered" or not (has_claims or has_answer_citations):
+            reason = "json_parse_error" if getattr(output, "_parse_error", False) else "llm_abstained"
+            self._record_outcome("insufficient_evidence", reason)
+            return unsupported, []
+        # Every chunk shown to the model is a dependency of the response.
+        versions = sorted({chunk.version_id for chunk in context})
+        if set(versions) != permitted_versions(db, member, versions, active_only=True):
+            self._record_outcome("insufficient_evidence", "acl_revoked")
+            return unsupported, []
+        sources = {chunk.id: chunk for chunk in context}
+        documents = metadata(db, versions)
+        citations: list[Citation] = []
+        seen_citations: set[tuple[str, str]] = set()
+
+        def verify_citation(source_id: str, raw_quote: str) -> bool:
+            chunk = sources.get(source_id)
+            quote = re.sub(r"\s+", " ", raw_quote).strip()
+            if not chunk or not _quote_matches_chunk(quote, chunk.text):
+                return False
+            key = (chunk.id, quote)
+            if key not in seen_citations:
+                seen_citations.add(key)
+                doc_id, title = documents[chunk.version_id]
+                url = f"/v1/documents/{doc_id}/versions/{chunk.version_id}/content"
+                citations.append(Citation(
+                    document_id=doc_id, version_id=chunk.version_id, chunk_id=chunk.id,
+                    title=title, page=chunk.page, page_end=chunk.page_end,
+                    headings=list(chunk.headings), quote=quote, url=url,
+                ))
+            return True
+
+        if has_claims:
+            statements = []
+            for claim in output.claims:
+                if verify_citation(claim.source_id, claim.quote):
+                    statements.append(claim.statement)
+            if not statements:
+                self._record_outcome("insufficient_evidence", "citation_mismatch")
+                return unsupported, []
+            final_answer = "\n".join(statements)
+        else:
+            for item in raw_citations:
+                verify_citation(item.source_id, item.quote)
+            if not citations:
+                self._record_outcome("insufficient_evidence", "citation_mismatch")
+                return unsupported, []
+            final_answer = answer_text
+
+        self._record_outcome("answered", "ok")
+        return ChatResult(status="answered", answer=final_answer, citations=citations), versions
+
     def answer(
         self,
         db: Session,
@@ -460,53 +550,49 @@ class RAG:
             status="insufficient_evidence",
             answer="Không tìm thấy đủ bằng chứng trong các tài liệu bạn được phép truy cập.",
         )
-        allowed = (
-            preverified_versions
-            if preverified_versions is not None
-            else permitted_versions(db, member, [chunk.version_id for chunk in chunks], active_only=True)
+        context = self._prepare_answer_context(
+            db, member, chunks, preverified_versions=preverified_versions,
         )
-        context, budget = self._select_primary_context(chunks, allowed, 12_000)
         if not context:
-            self._record_outcome("insufficient_evidence", "no_context")
             return unsupported, []
-        context = self._expand_and_order_context(member, allowed, context, budget)
-        if self.settings.uses_external_llm:
-            tenant = db.get(Tenant, member.tenant_id, populate_existing=True)
-            if not tenant.allow_external_llm:
-                raise ProviderForbidden("Tenant policy forbids external model calls")
         with operation("generation"):
             output = self.gateway.ground(question, context)
-        if output.status != "answered" or not output.claims:
-            reason = "json_parse_error" if getattr(output, "_parse_error", False) else "llm_abstained"
-            self._record_outcome("insufficient_evidence", reason)
-            return unsupported, []
-        # Every chunk shown to the model is a dependency of the response.
-        versions = sorted({chunk.version_id for chunk in context})
-        if set(versions) != permitted_versions(db, member, versions, active_only=True):
-            self._record_outcome("insufficient_evidence", "acl_revoked")
-            return unsupported, []
-        sources = {chunk.id: chunk for chunk in context}
-        documents = metadata(db, versions)
-        statements = []
-        citations = []
-        for claim in output.claims:
-            chunk = sources.get(claim.source_id)
-            quote = re.sub(r"\s+", " ", claim.quote).strip()
-            if not chunk or not _quote_matches_chunk(quote, chunk.text):
-                continue
-            doc_id, title = documents[chunk.version_id]
-            url = f"/v1/documents/{doc_id}/versions/{chunk.version_id}/content"
-            citations.append(Citation(
-                document_id=doc_id, version_id=chunk.version_id, chunk_id=chunk.id,
-                title=title, page=chunk.page, page_end=chunk.page_end,
-                headings=list(chunk.headings), quote=quote, url=url,
-            ))
-            statements.append(claim.statement)
-        if not statements:
-            self._record_outcome("insufficient_evidence", "citation_mismatch")
-            return unsupported, []
-        self._record_outcome("answered", "ok")
-        return ChatResult(status="answered", answer="\n".join(statements), citations=citations), versions
+        return self._finalize_grounding(db, member, context, output)
+
+    def answer_stream(
+        self,
+        db: Session,
+        member: Member,
+        question: str,
+        chunks: list[Chunk],
+        *,
+        preverified_versions: set[str] | None = None,
+    ):
+        unsupported = ChatResult(
+            status="insufficient_evidence",
+            answer="Không tìm thấy đủ bằng chứng trong các tài liệu bạn được phép truy cập.",
+        )
+        context = self._prepare_answer_context(
+            db, member, chunks, preverified_versions=preverified_versions,
+        )
+        if not context:
+            yield "result", (unsupported, [])
+            return
+        output = None
+        with operation("generation"):
+            if hasattr(self.gateway, "ground_stream"):
+                for event_type, payload in self.gateway.ground_stream(question, context):
+                    if event_type in {"delta", "reset", "stage"}:
+                        yield event_type, payload
+                    elif event_type == "grounding":
+                        output = payload
+            else:
+                output = self.gateway.ground(question, context)
+        if output is None:
+            self._record_outcome("insufficient_evidence", "empty_stream")
+            yield "result", (unsupported, [])
+            return
+        yield "result", self._finalize_grounding(db, member, context, output)
 
 
 def metadata(db: Session, version_ids) -> dict[str, tuple[str, str]]:

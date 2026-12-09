@@ -113,9 +113,21 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
                         )
                         yield sse("status", {"stage": "generating", "candidates": len(chunks)})
                         verified = {chunk.version_id for chunk in chunks}
-                        answer, versions = services.rag.answer(
+                        answer = None
+                        versions = []
+                        for event_type, event_payload in services.rag.answer_stream(
                             session, actor, effective_q, chunks, preverified_versions=verified,
-                        )
+                        ):
+                            if event_type == "delta":
+                                yield sse("delta", {"text": event_payload})
+                            elif event_type == "reset":
+                                yield sse("delta", {"text": "", "reset": True})
+                            elif event_type == "stage":
+                                yield sse("status", {"stage": event_payload})
+                            elif event_type == "result":
+                                answer, versions = event_payload
+                        if answer is None:
+                            raise GatewayUnavailable("No answer produced")
                     if conv is None:
                         conv = Conversation(tenant_id=actor.tenant_id, member_id=actor.id)
                         session.add(conv)
@@ -201,6 +213,14 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         db.delete(stream)
         db.commit()
         return {"id": stream.id, "status": "deleted"}
+
+    @router.get("/v1/evaluations/datasets")
+    def list_evaluation_datasets(member: Actor):
+        from evaluation.run import list_datasets
+
+        if member.role != "operator":
+            raise HTTPException(403, "Operator role required")
+        return list_datasets(settings.eval_dataset_dir)
 
     @router.post("/v1/evaluations", status_code=202, response_model=JobAccepted)
     def create_evaluation(payload: EvaluationRequest, db: DB, member: Actor):

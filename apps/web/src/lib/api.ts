@@ -74,6 +74,7 @@ export async function streamChat(
   payload: { question: string; conversation_id?: string; filters?: QueryFilters },
   callbacks: {
     onStatus?: (status: StreamStatus) => void;
+    onDelta?: (delta: { text: string; reset?: boolean }) => void;
     onResult: (answer: Answer) => void;
   },
   signal?: AbortSignal,
@@ -110,6 +111,8 @@ export async function streamChat(
     const data = JSON.parse(dataLines.join("\n"));
     if (eventName === "status") {
       callbacks.onStatus?.(data as StreamStatus);
+    } else if (eventName === "delta") {
+      callbacks.onDelta?.(data as { text: string; reset?: boolean });
     } else if (eventName === "result") {
       finalAnswer = data as Answer;
       callbacks.onResult(finalAnswer);

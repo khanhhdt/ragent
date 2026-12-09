@@ -66,3 +66,13 @@ export function errorMessage(error: unknown): string {
 export function formatCurrency(cents: number, currency: string): string {
   return new Intl.NumberFormat("vi-VN", { style: "currency", currency }).format(cents / 100);
 }
+
+export function relevancePercent(score: number): number {
+  return (1 / (1 + Math.exp(-score))) * 100;
+}
+
+export function formatRelevance(score: number): string {
+  const pct = relevancePercent(score);
+  if (pct < 1) return "<1%";
+  return `${Math.round(pct)}%`;
+}

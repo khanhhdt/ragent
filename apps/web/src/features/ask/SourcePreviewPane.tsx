@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowUpRight, BookOpen, Eye, FileText, Quote, X } from "lucide-react";
 import { openSource, source } from "@/lib/api";
 import type { SourceSelection } from "@/lib/types";
-import { errorMessage, sourceMeta, cn } from "@/lib/utils";
+import { cn, errorMessage, formatRelevance, relevancePercent, sourceMeta } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ErrorAlert, Spinner } from "@/components/ui/empty";
@@ -97,7 +97,18 @@ export function SourcePreviewPane({
             </Badge>
           )}
           {typeof selection.score === "number" && (
-            <Badge variant="outline">Điểm liên quan: {selection.score.toFixed(2)}</Badge>
+            <Badge
+              variant={
+                relevancePercent(selection.score) >= 70
+                  ? "success"
+                  : relevancePercent(selection.score) >= 40
+                    ? "secondary"
+                    : "outline"
+              }
+              title={`Điểm reranker (logit): ${selection.score.toFixed(2)}`}
+            >
+              Điểm liên quan: {formatRelevance(selection.score)}
+            </Badge>
           )}
         </div>
 
@@ -127,7 +138,7 @@ export function SourcePreviewPane({
             onClick={() => void loadInlinePreview()}
           >
             {loadingPreview ? <Spinner className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-            Xem trước tài liệu
+            Xem trước
           </Button>
           <Button
             variant="outline"

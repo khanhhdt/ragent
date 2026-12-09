@@ -1,30 +1,65 @@
 import { useEffect, useState } from "react";
-import { Code2, FlaskConical, Play } from "lucide-react";
+import { Code2, FlaskConical, Play, Route } from "lucide-react";
 import { api, json } from "@/lib/api";
-import type { Evaluation } from "@/lib/types";
+import type { Evaluation, EvaluationDatasetInfo } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState, ErrorAlert, Spinner } from "@/components/ui/empty";
+import { Select } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 
 const metricLabels: Record<string, string> = {
   recall_at_10: "Recall@10",
   mrr_at_10: "MRR@10",
   ndcg_at_10: "nDCG@10",
+  evidence_recall_at_10: "Evidence@10",
+  followup_recall_at_10: "Follow-up@10",
+  filter_precision: "Chính xác lọc",
   answer_coverage: "Độ phủ trả lời",
   reference_match: "Khớp đáp án",
   citation_accuracy: "Chính xác trích dẫn",
   abstention_accuracy: "Từ chối đúng",
 };
 
+const routerMetricLabels: Record<string, string> = {
+  chitchat_precision: "Precision",
+  chitchat_recall: "Recall",
+  false_positive_rate: "Tỷ lệ bắt nhầm (FPR)",
+  intent_accuracy: "Đúng ý định",
+};
+
+const categoryLabels: Record<string, string> = {
+  single_hop: "Tra cứu đơn giản",
+  multi_evidence: "Tổng hợp nhiều đoạn",
+  table: "Bảng biểu & số liệu",
+  cross_lingual: "Hỏi tiếng Việt / Tài liệu Anh",
+  followup: "Hỏi nối tiếp (Multi-turn)",
+  filtered: "Lọc metadata",
+  unanswerable: "Ngoài phạm vi (Từ chối)",
+  general: "Chung",
+};
+
 export function EvalPage() {
+  const [datasets, setDatasets] = useState<EvaluationDatasetInfo[]>([]);
+  const [selectedDataset, setSelectedDataset] = useState("golden-bizdocbench-v1");
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showRawJson, setShowRawJson] = useState(false);
   const toast = useToast();
+
+  useEffect(() => {
+    void api<EvaluationDatasetInfo[]>("/v1/evaluations/datasets")
+      .then((items) => {
+        setDatasets(items);
+        if (items.length > 0 && !items.some((item) => item.id === selectedDataset)) {
+          setSelectedDataset(items[0].id);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!evaluation || (evaluation.status !== "queued" && evaluation.status !== "running")) return;
@@ -40,9 +75,9 @@ export function EvalPage() {
     setBusy(true);
     setError("");
     try {
-      const started = await api<Evaluation>("/v1/evaluations", json("POST", { dataset: "golden-v1" }));
+      const started = await api<Evaluation>("/v1/evaluations", json("POST", { dataset: selectedDataset }));
       setEvaluation(started);
-      toast.info("Đã khởi chạy phiên đánh giá Golden Dataset v1.");
+      toast.info(`Đã khởi chạy phiên đánh giá ${selectedDataset}.`);
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -50,35 +85,64 @@ export function EvalPage() {
     }
   }
 
+  const activeDataset = datasets.find((item) => item.id === selectedDataset);
   const variants = evaluation?.result?.variants ? Object.entries(evaluation.result.variants) : [];
   const allMetricKeys = Array.from(
     new Set(variants.flatMap(([, variant]) => Object.keys(variant.metrics || {}))),
   );
+  const primaryVariant =
+    evaluation?.result?.variants?.hybrid_rerank ||
+    evaluation?.result?.variants?.hybrid ||
+    variants[0]?.[1];
+  const categoryRows = primaryVariant?.by_category ? Object.entries(primaryVariant.by_category) : [];
+  const routerResult = evaluation?.result?.router;
 
   return (
     <div className="space-y-5">
       <Card className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-semibold">Golden Dataset v1</h2>
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-semibold">Đánh giá chất lượng RAG</h2>
             <Badge variant="outline">Việt – Anh</Badge>
+            {activeDataset && (
+              <Badge variant="secondary">
+                {activeDataset.cases} câu hỏi ({activeDataset.test_cases} test)
+              </Badge>
+            )}
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Đo lường Recall@10, MRR@10, nDCG@10, độ chính xác trích dẫn và tỷ lệ từ chối đúng khi thiếu bằng chứng.
+          <p className="text-sm text-muted-foreground">
+            {activeDataset?.description ||
+              "Đo lường Recall@10, MRR@10, nDCG@10, Evidence@10, Follow-up, Filter Precision, Chitchat Router và tỷ lệ từ chối đúng."}
           </p>
         </div>
-        <Button
-          size="lg"
-          disabled={busy || evaluation?.status === "queued" || evaluation?.status === "running"}
-          onClick={() => void startEvaluation()}
-        >
-          {busy || evaluation?.status === "queued" || evaluation?.status === "running" ? (
-            <Spinner />
-          ) : (
-            <Play className="h-4 w-4" />
+        <div className="flex flex-wrap items-center gap-2.5">
+          {datasets.length > 0 && (
+            <Select
+              aria-label="Chọn bộ dữ liệu đánh giá"
+              value={selectedDataset}
+              onChange={(e) => setSelectedDataset(e.target.value)}
+              className="h-10 w-56 text-xs"
+            >
+              {datasets.map((ds) => (
+                <option key={ds.id} value={ds.id}>
+                  {ds.version} ({ds.cases} câu)
+                </option>
+              ))}
+            </Select>
           )}
-          Chạy đánh giá
-        </Button>
+          <Button
+            size="lg"
+            disabled={busy || evaluation?.status === "queued" || evaluation?.status === "running"}
+            onClick={() => void startEvaluation()}
+          >
+            {busy || evaluation?.status === "queued" || evaluation?.status === "running" ? (
+              <Spinner />
+            ) : (
+              <Play className="h-4 w-4" />
+            )}
+            Chạy đánh giá
+          </Button>
+        </div>
       </Card>
 
       <ErrorAlert error={error} />
@@ -87,10 +151,36 @@ export function EvalPage() {
         <EmptyState
           icon={<FlaskConical className="h-5 w-5" />}
           title="Chưa có phiên đánh giá trong phiên này"
-          description="Nhấn “Chạy đánh giá” để kiểm chứng chất lượng truy xuất (BM25, Vector, Hybrid, Rerank) trên tập chuẩn."
+          description="Chọn bộ dữ liệu chuẩn và nhấn “Chạy đánh giá” để kiểm chứng truy xuất, trích dẫn, bộ lọc metadata, hội thoại nối tiếp và Semantic Chitchat Router."
         />
       ) : (
         <div className="space-y-4">
+          {routerResult?.enabled && (
+            <Card className="p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Route className="h-4 w-4 text-primary" />
+                  <h3 className="text-sm font-semibold">Semantic Chitchat Router</h3>
+                  <Badge variant="outline">{routerResult.cases} câu kiểm thử</Badge>
+                  {typeof routerResult.threshold === "number" && (
+                    <Badge variant="secondary">Ngưỡng: {routerResult.threshold}</Badge>
+                  )}
+                </div>
+                <Badge variant={routerResult.failures?.length ? "warning" : "success"}>
+                  {routerResult.failures?.length ? `${routerResult.failures.length} lỗi` : "0 lỗi"}
+                </Badge>
+              </div>
+              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {Object.entries(routerResult.metrics || {}).map(([key, value]) => (
+                  <div key={key} className="rounded-lg border border-border bg-muted/35 p-3">
+                    <p className="text-xs text-muted-foreground">{routerMetricLabels[key] || key}</p>
+                    <p className="mt-1 font-mono text-lg font-semibold">{Math.round(value * 100)}%</p>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
           <Card className="p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
@@ -169,6 +259,31 @@ export function EvalPage() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {categoryRows.length > 1 && (
+              <div className="mt-6 border-t border-border pt-5">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Phân tích theo nhóm câu hỏi (chế độ tối ưu nhất)
+                </h3>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {categoryRows.map(([cat, metrics]) => (
+                    <div key={cat} className="rounded-lg border border-border bg-muted/25 p-3.5">
+                      <p className="text-xs font-semibold text-foreground">{categoryLabels[cat] || cat}</p>
+                      <div className="mt-2 space-y-1 text-xs">
+                        {Object.entries(metrics).map(([metricKey, val]) => (
+                          <div key={metricKey} className="flex items-center justify-between text-muted-foreground">
+                            <span>{metricLabels[metricKey] || metricKey}</span>
+                            <span className="font-mono font-semibold text-foreground">
+                              {Math.round(val * 100)}%
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

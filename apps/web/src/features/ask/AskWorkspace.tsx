@@ -29,7 +29,7 @@ import type {
   SourceSelection,
   StreamStatus,
 } from "@/lib/types";
-import { cn, errorMessage, sourceMeta } from "@/lib/utils";
+import { cn, errorMessage, formatRelevance, relevancePercent, sourceMeta } from "@/lib/utils";
 import { MarkdownContent } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -87,6 +87,7 @@ export function AskWorkspace({
   const [query, setQuery] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
+  const [streamingText, setStreamingText] = useState("");
   const [streamStatus, setStreamStatus] = useState<StreamStatus | null>(null);
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -95,9 +96,7 @@ export function AskWorkspace({
   const [lastFailedQuery, setLastFailedQuery] = useState<string | null>(null);
 
   const [showFilters, setShowFilters] = useState(false);
-  const [showDesktopHistory, setShowDesktopHistory] = useState(
-    () => typeof window !== "undefined" && window.innerWidth >= 1280,
-  );
+  const [showDesktopHistory, setShowDesktopHistory] = useState(false);
   const [showMobileHistory, setShowMobileHistory] = useState(false);
   const [historySearch, setHistorySearch] = useState("");
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -118,8 +117,13 @@ export function AskWorkspace({
   const toast = useToast();
 
   const abortRef = useRef<AbortController | null>(null);
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const streamTargetRef = useRef("");
+  const displayedLenRef = useRef(0);
+  const rafRef = useRef<number | null>(null);
+  const drainWaiterRef = useRef<(() => void) | null>(null);
 
   const loadFilterOptions = useCallback(() => {
     void Promise.all([
@@ -159,7 +163,16 @@ export function AskWorkspace({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [turns.length, pendingQuestion, streamStatus]);
+  }, [turns.length, pendingQuestion]);
+
+  useEffect(() => {
+    const el = scrollAreaRef.current;
+    if (!el || !streamingText) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 160) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [streamingText]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -170,12 +183,70 @@ export function AskWorkspace({
 
   const activeFilters = countActiveFilters(filterState);
 
+  function resetStreamSmoother() {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    streamTargetRef.current = "";
+    displayedLenRef.current = 0;
+    drainWaiterRef.current?.();
+    drainWaiterRef.current = null;
+  }
+
+  function pumpStreamSmoother() {
+    if (rafRef.current !== null) return;
+    const step = () => {
+      const target = streamTargetRef.current;
+      const remaining = target.length - displayedLenRef.current;
+      if (remaining <= 0) {
+        rafRef.current = null;
+        const done = drainWaiterRef.current;
+        drainWaiterRef.current = null;
+        done?.();
+        return;
+      }
+      // Smooth adaptive pacing: gentle 2 chars/frame when steady, speeds up smoothly on bursts
+      const advance = Math.max(2, Math.ceil(remaining * 0.18));
+      displayedLenRef.current = Math.min(target.length, displayedLenRef.current + advance);
+      setStreamingText(target.slice(0, displayedLenRef.current));
+      rafRef.current = requestAnimationFrame(step);
+    };
+    rafRef.current = requestAnimationFrame(step);
+  }
+
+  function waitForStreamDrain(signal: AbortSignal): Promise<void> {
+    if (signal.aborted || displayedLenRef.current >= streamTargetRef.current.length) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const finish = () => {
+        signal.removeEventListener("abort", finish);
+        if (drainWaiterRef.current === finish) {
+          drainWaiterRef.current = null;
+        }
+        resolve();
+      };
+      drainWaiterRef.current = finish;
+      signal.addEventListener("abort", finish, { once: true });
+      pumpStreamSmoother();
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
   function startNewConversation() {
     abortRef.current?.abort();
+    resetStreamSmoother();
     setTurns([]);
     setActiveConversationId(null);
     setHits(null);
     setPendingQuestion(null);
+    setStreamingText("");
     setStreamStatus(null);
     setSelectedSource(null);
     setError("");
@@ -216,8 +287,10 @@ export function AskWorkspace({
 
   function stopStreaming() {
     abortRef.current?.abort();
+    resetStreamSmoother();
     setBusy(false);
     setPendingQuestion(null);
+    setStreamingText("");
     setStreamStatus(null);
   }
 
@@ -264,28 +337,55 @@ export function AskWorkspace({
     try {
       if (mode === "chat") {
         const conversation_id = activeConversationId || turns.at(-1)?.response.conversation_id;
+        resetStreamSmoother();
         setPendingQuestion(trimmed);
+        setStreamingText("");
         setStreamStatus({ stage: "retrieving" });
         setQuery("");
         const controller = new AbortController();
         abortRef.current = controller;
+        let receivedDelta = false;
 
         const answer = await streamChat(
           { question: trimmed, conversation_id, filters },
           {
             onStatus: setStreamStatus,
-            onResult: (result) => {
-              setActiveConversationId(result.conversation_id);
-              setTurns((prev) => [...prev, { question: trimmed, response: result }]);
-              setPendingQuestion(null);
-              setStreamStatus(null);
-              if (result.citations[0] && window.innerWidth >= 1280) {
-                selectCitation(result.citations[0]);
+            onDelta: (delta) => {
+              receivedDelta = true;
+              if (delta.reset) {
+                resetStreamSmoother();
+                streamTargetRef.current = delta.text;
+                setStreamingText("");
+              } else {
+                streamTargetRef.current += delta.text;
               }
+              pumpStreamSmoother();
             },
+            onResult: () => undefined,
           },
           controller.signal,
         );
+
+        if (!receivedDelta && answer.answer && !controller.signal.aborted) {
+          streamTargetRef.current = answer.answer;
+          pumpStreamSmoother();
+        }
+        if (!controller.signal.aborted) {
+          await waitForStreamDrain(controller.signal);
+        }
+        if (controller.signal.aborted) {
+          return;
+        }
+
+        resetStreamSmoother();
+        setActiveConversationId(answer.conversation_id);
+        setTurns((prev) => [...prev, { question: trimmed, response: answer }]);
+        setPendingQuestion(null);
+        setStreamingText("");
+        setStreamStatus(null);
+        if (answer.citations[0] && window.innerWidth >= 1280) {
+          selectCitation(answer.citations[0]);
+        }
 
         // Sync persisted history to guarantee ACL-consistent state
         const persisted = await api<ChatTurn[]>(`/v1/conversations/${answer.conversation_id}`);
@@ -307,8 +407,10 @@ export function AskWorkspace({
       setLastFailedQuery(trimmed);
       setError(errorMessage(caught));
     } finally {
+      resetStreamSmoother();
       setBusy(false);
       setPendingQuestion(null);
+      setStreamingText("");
       setStreamStatus(null);
       abortRef.current = null;
     }
@@ -364,7 +466,7 @@ export function AskWorkspace({
             className="w-full justify-start gap-2 bg-card"
             onClick={startNewConversation}
           >
-            <SquarePen className="h-3.5 w-3.5" /> Cuộc trò chuyện mới
+            <SquarePen className="h-3.5 w-3.5" /> Phiên mới
           </Button>
           {conversations.length > 0 && (
             <div className="relative">
@@ -475,26 +577,27 @@ export function AskWorkspace({
         {/* Slim ChatGPT / Gemini style top toolbar */}
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3 backdrop-blur-sm sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
-            {/* Desktop history toggle */}
-            <Button
-              variant={showDesktopHistory ? "secondary" : "ghost"}
-              size="sm"
-              className="hidden h-8 gap-1.5 px-2.5 text-xs lg:inline-flex"
-              title={showDesktopHistory ? "Ẩn lịch sử hội thoại" : "Mở lịch sử hội thoại"}
-              onClick={() => {
-                const next = !showDesktopHistory;
-                setShowDesktopHistory(next);
-                if (next) loadConversations();
-              }}
-            >
-              <PanelLeft className="h-3.5 w-3.5" />
-              <span>Lịch sử</span>
-              {!showDesktopHistory && conversations.length > 0 && (
-                <span className="rounded-full bg-muted px-1.5 py-0.2 text-[10px] font-semibold text-muted-foreground">
-                  {conversations.length}
-                </span>
-              )}
-            </Button>
+            {/* Desktop history open button (only shown while history panel is hidden) */}
+            {!showDesktopHistory && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="hidden h-8 gap-1.5 px-2.5 text-xs lg:inline-flex"
+                title="Mở lịch sử hội thoại"
+                onClick={() => {
+                  setShowDesktopHistory(true);
+                  loadConversations();
+                }}
+              >
+                <PanelLeft className="h-3.5 w-3.5" />
+                <span>Lịch sử</span>
+                {conversations.length > 0 && (
+                  <span className="rounded-full bg-muted px-1.5 py-0.2 text-[10px] font-semibold text-muted-foreground">
+                    {conversations.length}
+                  </span>
+                )}
+              </Button>
+            )}
 
             {/* Mobile history toggle */}
             <Button
@@ -515,7 +618,10 @@ export function AskWorkspace({
               )}
             </Button>
 
-            <div className="h-4 w-px bg-border/80" aria-hidden="true" />
+            <div
+              className={cn("h-4 w-px bg-border/80", showDesktopHistory && "lg:hidden")}
+              aria-hidden="true"
+            />
 
             {/* Mode selector pill */}
             <div
@@ -568,7 +674,7 @@ export function AskWorkspace({
         </div>
 
         {/* Scrollable chat / search canvas */}
-        <div className="flex-1 overflow-y-auto">
+        <div ref={scrollAreaRef} className="flex-1 overflow-y-auto">
           {mode === "chat" ? (
             turns.length === 0 && !pendingQuestion ? (
               <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center px-4 py-10 text-center">
@@ -746,14 +852,36 @@ export function AskWorkspace({
                       <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-2xs">
                         <Sparkles className="h-3.5 w-3.5 animate-pulse" />
                       </div>
-                      <div className="flex items-center gap-2.5 pt-1 text-sm text-muted-foreground">
-                        <Spinner className="h-4 w-4 text-primary" />
-                        <span>
-                          {streamStatus?.stage === "generating"
-                            ? "Đang tổng hợp câu trả lời từ các đoạn tài liệu liên quan…"
-                            : "Đang lọc metadata & truy xuất dense vector + BM25…"}
-                        </span>
-                      </div>
+                      {streamingText ? (
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <MarkdownContent content={streamingText} />
+                          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            {streamStatus?.stage === "verifying" ? (
+                              <>
+                                <Spinner className="h-3 w-3 text-primary" />
+                                <span>Đang đối chiếu nguồn trích dẫn…</span>
+                              </>
+                            ) : (
+                              <>
+                                <span
+                                  className="inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-primary/70"
+                                  aria-hidden="true"
+                                />
+                                <span>Đang tạo câu trả lời…</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2.5 pt-1 text-sm text-muted-foreground">
+                          <Spinner className="h-4 w-4 text-primary" />
+                          <span>
+                            {streamStatus?.stage === "generating"
+                              ? "Đang tổng hợp câu trả lời từ các đoạn tài liệu liên quan…"
+                              : "Đang lọc dữ liệu & truy xuất thông tin…"}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -770,10 +898,10 @@ export function AskWorkspace({
                     <Search className="h-5 w-5" />
                   </div>
                   <h2 className="mt-5 text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-                    Tìm kiếm ngữ nghĩa & từ khóa
+                    Tìm kiếm thông tin trong kho tài liệu
                   </h2>
                   <p className="mt-2 max-w-md text-sm text-muted-foreground">
-                    Kết hợp dense vector và BM25 trong phạm vi quyền đọc và bộ lọc metadata bạn chọn để trả về đoạn văn gốc.
+                    Kết hợp tìm kiếm ngữ nghĩa & từ khóa trong phạm vi quyền đọc và bộ lọc metadata bạn chọn để trả về văn bản gốc.
                   </p>
                 </div>
               ) : hits.length === 0 ? (
@@ -830,7 +958,18 @@ export function AskWorkspace({
                           <div className="flex items-center gap-1.5">
                             {meta && <Badge variant="secondary">{meta}</Badge>}
                             {typeof hit.score === "number" && (
-                              <Badge variant="default">{hit.score.toFixed(2)}</Badge>
+                              <Badge
+                                variant={
+                                  relevancePercent(hit.score) >= 70
+                                    ? "success"
+                                    : relevancePercent(hit.score) >= 40
+                                      ? "secondary"
+                                      : "outline"
+                                }
+                                title={`Điểm liên quan ${formatRelevance(hit.score)} (logit: ${hit.score.toFixed(2)})`}
+                              >
+                                {formatRelevance(hit.score)}
+                              </Badge>
                             )}
                           </div>
                         </div>
@@ -928,7 +1067,7 @@ export function AskWorkspace({
                 placeholder={
                   mode === "chat"
                     ? "Hỏi bất cứ điều gì về tài liệu nội bộ…"
-                    : "Nhập từ khóa để tìm đoạn văn gốc…"
+                    : "Nhập từ khóa để tìm văn bản gốc…"
                 }
                 className="min-h-[46px] max-h-44 w-full resize-none bg-transparent px-4 pb-1.5 pt-3 text-sm leading-6 text-foreground placeholder:text-muted-foreground/75 focus:outline-none"
               />
@@ -997,7 +1136,7 @@ export function AskWorkspace({
             </form>
 
             <p className="text-center text-[11px] text-muted-foreground/75">
-              Ragent chỉ trả lời dựa trên tài liệu bạn được phép đọc · Enter để gửi, Shift + Enter để xuống dòng
+              Ragent chỉ trả lời dựa trên tài liệu bạn được phép đọc.
             </p>
           </div>
         </div>
