@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ragent.contracts import ChatResult, Citation, MetadataFilter, SearchHit, normalize_category, normalize_tags
 from ragent.indexes import Chunk
 from ragent.models import Document, DocumentGrant, DocumentTag, DocumentVersion, Member, SourceDocument, Tenant
-from ragent.observability import CHAT_OUTCOMES, operation
+from ragent.observability import CHAT_OUTCOMES, logger, operation
 from ragent.rag.router import SemanticChitchatRouter
 from ragent.security import permitted_versions, readable_documents
 
@@ -315,20 +315,24 @@ class RAG:
             ranked = [chunk for chunk in ranked if chunk.version_id in allowed_now]
             if self.reranker and ranked and mode == "hybrid_rerank":
                 with operation("reranking") as rerank_span:
-                    if hasattr(self.reranker, "rank_with_scores"):
-                        scored = self.reranker.rank_with_scores(query, ranked[:rerank_pool])
-                        if scored:
-                            rerank_span.set_attribute("rag.top_rerank_score", round(scored[0][1], 4))
-                        min_score = self.settings.rerank_min_score
-                        if min_score is not None:
-                            scored = [(chunk, score) for chunk, score in scored if score >= min_score]
-                        ranked = []
-                        for chunk, score in scored:
-                            copy = replace(chunk)
-                            copy.score = score
-                            ranked.append(copy)
-                    else:
-                        ranked = self.reranker.rank(query, ranked[:rerank_pool])
+                    try:
+                        if hasattr(self.reranker, "rank_with_scores"):
+                            scored = self.reranker.rank_with_scores(query, ranked[:rerank_pool])
+                            if scored:
+                                rerank_span.set_attribute("rag.top_rerank_score", round(scored[0][1], 4))
+                            min_score = self.settings.rerank_min_score
+                            if min_score is not None:
+                                scored = [(chunk, score) for chunk, score in scored if score >= min_score]
+                            ranked = []
+                            for chunk, score in scored:
+                                copy = replace(chunk)
+                                copy.score = score
+                                ranked.append(copy)
+                        else:
+                            ranked = self.reranker.rank(query, ranked[:rerank_pool])
+                    except Exception as error:
+                        rerank_span.set_attribute("rag.rerank_fallback", True)
+                        logger.warning("reranker_fallback_hybrid error=%s", type(error).__name__)
             return ranked[:limit]
 
     def _embed_query(self, query: str) -> list[float]:

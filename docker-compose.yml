@@ -9,6 +9,8 @@ x-app: &app
       INSTALL_OPENVINO: ${INSTALL_OPENVINO:-0}
   environment: &app-env
     DATABASE_URL: postgresql+psycopg://ragent:${POSTGRES_PASSWORD:-ragent-local}@postgres:5432/ragent
+    DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
+    DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-30}
     OIDC_ISSUER: ${OIDC_PUBLIC_URL:-http://localhost:8080}/realms/ragent
     OIDC_JWKS_URL: http://keycloak:8080/realms/ragent/protocol/openid-connect/certs
     S3_URL: http://seaweed:8333
@@ -24,6 +26,11 @@ x-app: &app
     ENABLE_RERANKER: ${ENABLE_RERANKER:-false}
     RERANKER_MODEL: ${RERANKER_MODEL:-}
     RERANKER_REVISION: ${RERANKER_REVISION:-}
+    RERANKER_URL: ${RERANKER_URL:-}
+    RERANKER_API_KEY: ${RERANKER_API_KEY:-}
+    RERANKER_TIMEOUT_SECONDS: ${RERANKER_TIMEOUT_SECONDS:-15}
+    RERANK_TOP_N: ${RERANK_TOP_N:-20}
+    OPENVINO_INFER_STREAMS: ${OPENVINO_INFER_STREAMS:-2}
     CHAT_LIMIT_PER_MINUTE: ${CHAT_LIMIT_PER_MINUTE:-30}
     UPLOAD_LIMIT_PER_MINUTE: ${UPLOAD_LIMIT_PER_MINUTE:-30}
     OCR_ENABLED: ${OCR_ENABLED:-true}

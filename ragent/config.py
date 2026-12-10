@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     deployment: Literal["demo", "pilot"] = "demo"
     feature_profile: Literal["rag", "agent", "combined"] = "combined"
     database_url: str = "postgresql+psycopg://ragent:ragent@localhost:5432/ragent"
+    db_pool_size: int = Field(20, ge=1, le=200)
+    db_max_overflow: int = Field(30, ge=0, le=200)
     oidc_issuer: str = "http://localhost:8080/realms/ragent"
     oidc_jwks_url: str | None = None
     oidc_audience: str = "ragent-api"
@@ -32,6 +34,9 @@ class Settings(BaseSettings):
     enable_reranker: bool = False
     reranker_model: str = ""
     reranker_revision: str | None = None
+    reranker_url: str = ""
+    reranker_api_key: SecretStr = SecretStr("")
+    reranker_timeout_seconds: float = Field(15.0, gt=0)
     ocr_enabled: bool = True
     pdf_ocr_min_chars: int = Field(30, ge=0)
     chunk_max_tokens: int = Field(256, ge=64, le=2048)
@@ -91,12 +96,12 @@ class Settings(BaseSettings):
             raise ValueError(f"Unknown WORKER_KINDS: {sorted(unknown)}")
         if self.llm_mode == "api" and not self.llm_model:
             raise ValueError("LLM_MODEL is required when LLM_MODE=api")
-        if self.enable_reranker and not self.reranker_model:
-            raise ValueError("RERANKER_MODEL is required when ENABLE_RERANKER=true")
+        if self.enable_reranker and not self.reranker_model and not self.reranker_url:
+            raise ValueError("RERANKER_MODEL or RERANKER_URL is required when ENABLE_RERANKER=true")
         if self.rag_enabled and self.model_backend == "openvino":
             if self.model_device != "cpu" or self.embedder != "bge" or not self.embedding_model_path:
                 raise ValueError("OpenVINO requires CPU and a local BGE-M3 artifact")
-            if self.reranker_model and not self.reranker_model.startswith("/"):
+            if self.reranker_model and not self.reranker_url and not self.reranker_model.startswith("/"):
                 raise ValueError("OpenVINO reranking requires an absolute local RERANKER_MODEL path")
         if self.deployment == "pilot":
             if self.llm_mode != "api" or self.llm_boundary != "internal":

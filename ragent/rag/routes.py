@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from ragent.contracts import (
     ChatRequest,
     ChatResponse,
+    ChatResult,
     EvaluationRequest,
     FeedbackRequest,
     FeedbackResponse,
@@ -103,56 +104,95 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             return f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
         def generate():
-            with operation("chat"), services.sessions() as session:
-                actor = session.get(Member, member_id)
-                if not actor or not actor.active:
-                    yield sse("error", {"detail": "Active membership required"})
-                    return
-                conv = session.get(Conversation, existing_id) if existing_id else None
+            with operation("chat"):
                 try:
                     doc_ids = [str(item) for item in payload.document_ids] if payload.document_ids is not None else None
                     chitchat = services.rag.route_chitchat(
                         payload.question, document_ids=doc_ids, filters=payload.filters,
                     )
+                    answer = None
+                    versions: list[str] = []
+                    context = []
+                    output = None
+
                     if chitchat is not None:
                         answer, versions = chitchat, []
                     else:
                         yield sse("status", {"stage": "retrieving"})
-                        recent_history = load_recent_history(session, actor, conv)
-                        effective_q = services.rag.contextualize_question(session, actor, payload.question, recent_history)
-                        chunks = services.rag.retrieve(
-                            session, actor, effective_q, document_ids=doc_ids, filters=payload.filters,
-                        )
+                        # Short DB session for ACL check, retrieval & context prep — released before LLM streaming.
+                        with services.sessions() as session:
+                            actor = session.get(Member, member_id)
+                            if not actor or not actor.active:
+                                yield sse("error", {"detail": "Active membership required"})
+                                return
+                            conv = session.get(Conversation, existing_id) if existing_id else None
+                            recent_history = load_recent_history(session, actor, conv)
+                            effective_q = services.rag.contextualize_question(
+                                session, actor, payload.question, recent_history,
+                            )
+                            chunks = services.rag.retrieve(
+                                session, actor, effective_q, document_ids=doc_ids, filters=payload.filters,
+                            )
+                            verified = {chunk.version_id for chunk in chunks}
+                            context = services.rag._prepare_answer_context(
+                                session, actor, chunks, preverified_versions=verified,
+                            )
+
                         yield sse("status", {"stage": "generating", "candidates": len(chunks)})
-                        verified = {chunk.version_id for chunk in chunks}
-                        answer = None
-                        versions = []
-                        for event_type, event_payload in services.rag.answer_stream(
-                            session, actor, effective_q, chunks, preverified_versions=verified,
-                        ):
-                            if event_type == "delta":
-                                yield sse("delta", {"text": event_payload})
-                            elif event_type == "reset":
-                                yield sse("delta", {"text": "", "reset": True})
-                            elif event_type == "stage":
-                                yield sse("status", {"stage": event_payload})
-                            elif event_type == "result":
-                                answer, versions = event_payload
+                        if not context:
+                            answer = ChatResult(
+                                status="insufficient_evidence",
+                                answer="Không tìm thấy đủ bằng chứng trong các tài liệu bạn được phép truy cập.",
+                            )
+                        else:
+                            # No DB connection held while waiting/streaming from the LLM gateway.
+                            with operation("generation"):
+                                if hasattr(services.rag.gateway, "ground_stream"):
+                                    for event_type, event_payload in services.rag.gateway.ground_stream(
+                                        effective_q, context,
+                                    ):
+                                        if event_type == "delta":
+                                            yield sse("delta", {"text": event_payload})
+                                        elif event_type == "reset":
+                                            yield sse("delta", {"text": "", "reset": True})
+                                        elif event_type == "stage":
+                                            yield sse("status", {"stage": event_payload})
+                                        elif event_type == "grounding":
+                                            output = event_payload
+                                else:
+                                    output = services.rag.gateway.ground(effective_q, context)
+
+                    # Short DB session for post-stream ACL re-check, citation verification & persistence.
+                    with services.sessions() as session:
+                        actor = session.get(Member, member_id)
+                        if not actor or not actor.active:
+                            yield sse("error", {"detail": "Active membership required"})
+                            return
                         if answer is None:
-                            raise GatewayUnavailable("No answer produced")
-                    if conv is None:
-                        conv = Conversation(tenant_id=actor.tenant_id, member_id=actor.id)
-                        session.add(conv)
-                        session.flush()
-                    msg_id = new_id()
-                    result = ChatResponse(
-                        **answer.model_dump(), conversation_id=conv.id, message_id=msg_id, model=services.gateway.model,
-                    )
-                    session.add(Message(
-                        id=msg_id, conversation_id=conv.id, question=payload.question,
-                        response=result.model_dump(), source_versions=versions,
-                    ))
-                    session.commit()
+                            if output is None:
+                                services.rag._record_outcome("insufficient_evidence", "empty_stream")
+                                answer, versions = ChatResult(
+                                    status="insufficient_evidence",
+                                    answer="Không tìm thấy đủ bằng chứng trong các tài liệu bạn được phép truy cập.",
+                                ), []
+                            else:
+                                answer, versions = services.rag._finalize_grounding(session, actor, context, output)
+                        conv = session.get(Conversation, existing_id) if existing_id else None
+                        if conv is None:
+                            conv = Conversation(tenant_id=actor.tenant_id, member_id=actor.id)
+                            session.add(conv)
+                            session.flush()
+                        msg_id = new_id()
+                        result = ChatResponse(
+                            **answer.model_dump(), conversation_id=conv.id, message_id=msg_id,
+                            model=services.gateway.model,
+                        )
+                        session.add(Message(
+                            id=msg_id, conversation_id=conv.id, question=payload.question,
+                            response=result.model_dump(), source_versions=versions,
+                        ))
+                        session.commit()
+
                     yield sse("result", result.model_dump())
                     yield sse("done", {})
                 except ProviderForbidden:

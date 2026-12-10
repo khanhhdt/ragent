@@ -4,7 +4,7 @@ from typing import Any
 from ragent.config import Settings
 from ragent.db import sessions
 from ragent.gateway import APIGateway, FakeGateway
-from ragent.indexes import BGEEmbedder, E5Embedder, FakeEmbedder, OpenVINOBGEEmbedder, Reranker, SearchIndexes
+from ragent.indexes import BGEEmbedder, E5Embedder, FakeEmbedder, HTTPReranker, OpenVINOBGEEmbedder, Reranker, SearchIndexes
 from ragent.rag.retrieval import RAG
 from ragent.agent.sandbox import SandboxClient
 from ragent.storage import S3Storage
@@ -37,7 +37,14 @@ def configure(settings: Settings) -> Services:
             embedder = model(settings.model_revision, settings.embedding_model_path, settings.model_device)
         indexes = SearchIndexes(settings, embedder.dimension)
         reranker = None
-        if settings.reranker_model:
+        if settings.reranker_url:
+            reranker = HTTPReranker(
+                settings.reranker_url,
+                settings.reranker_model,
+                api_key=settings.reranker_api_key.get_secret_value(),
+                timeout_seconds=settings.reranker_timeout_seconds,
+            )
+        elif settings.reranker_model:
             reranker = Reranker(
                 settings.reranker_model, settings.reranker_revision, settings.model_device,
                 local_only=settings.deployment == "pilot" or settings.reranker_model.startswith("/"),
@@ -45,6 +52,8 @@ def configure(settings: Settings) -> Services:
             )
         rag = RAG(indexes, embedder, gateway, settings, reranker)
     return Services(
-        settings, sessions(settings.database_url), storage, indexes, embedder, gateway,
+        settings,
+        sessions(settings.database_url, pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow),
+        storage, indexes, embedder, gateway,
         rag, SandboxClient(settings) if settings.agent_enabled else None,
     )

@@ -131,15 +131,77 @@ class Reranker:
         if not chunks:
             return []
         if self.openvino_model is not None:
-            scores = []
-            for offset in range(0, len(chunks), 8):
-                passages = [chunk.text for chunk in chunks[offset:offset + 8]]
-                scores.extend(self.openvino_model.predict([query] * len(passages), passages).ravel().tolist())
+            # Group similar-length passages to minimize padding FLOPs on CPU.
+            order = sorted(range(len(chunks)), key=lambda idx: len(chunks[idx].text))
+            scores = [0.0] * len(chunks)
+            for offset in range(0, len(order), 6):
+                batch = order[offset:offset + 6]
+                passages = [chunks[idx].text for idx in batch]
+                batch_scores = self.openvino_model.predict([query] * len(passages), passages).ravel().tolist()
+                for idx, val in zip(batch, batch_scores, strict=True):
+                    scores[idx] = float(val)
         else:
             scores = self.model.predict([(query, chunk.text) for chunk in chunks], batch_size=8)
         return sorted(
             ((chunk, float(score)) for score, chunk in zip(scores, chunks, strict=True)),
             key=lambda item: item[1],
+            reverse=True,
+        )
+
+    def rank(self, query: str, chunks: list[Chunk]) -> list[Chunk]:
+        return [chunk for chunk, _ in self.rank_with_scores(query, chunks)]
+
+
+class HTTPReranker:
+    """Remote GPU reranker client compatible with vLLM (/v1/rerank) and HuggingFace TEI (/rerank)."""
+
+    def __init__(
+        self,
+        url: str,
+        model: str = "",
+        *,
+        api_key: str = "",
+        timeout_seconds: float = 15.0,
+        max_doc_chars: int = 3600,
+    ):
+        self.url = url.strip()
+        self.model = model.strip()
+        self.max_doc_chars = max_doc_chars
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self.client = httpx.Client(
+            headers=headers,
+            timeout=httpx.Timeout(timeout_seconds, connect=4.0),
+            trust_env=False,
+        )
+
+    def _is_tei_endpoint(self) -> bool:
+        return self.url.rstrip("/").endswith("/rerank") and "/v1/" not in self.url and not self.model
+
+    def rank_with_scores(self, query: str, chunks: list[Chunk]) -> list[tuple[Chunk, float]]:
+        if not chunks:
+            return []
+        passages = [chunk.text[:self.max_doc_chars] for chunk in chunks]
+        if self._is_tei_endpoint():
+            payload: dict = {"query": query, "texts": passages, "raw_scores": True}
+        else:
+            payload = {"query": query, "documents": passages, "use_activation": False}
+            if self.model:
+                payload["model"] = self.model
+        response = self.client.post(self.url, json=payload)
+        response.raise_for_status()
+        body = response.json()
+        raw_items = body.get("results", []) if isinstance(body, dict) else body
+        scored_by_idx: dict[int, float] = {}
+        for item in raw_items:
+            idx = int(item["index"])
+            score = item.get("relevance_score", item.get("score"))
+            if 0 <= idx < len(chunks) and score is not None:
+                scored_by_idx[idx] = float(score)
+        if not scored_by_idx:
+            raise ValueError("Remote reranker returned no scores")
+        return sorted(
+            ((chunks[idx], score) for idx, score in scored_by_idx.items()),
+            key=lambda pair: pair[1],
             reverse=True,
         )
 

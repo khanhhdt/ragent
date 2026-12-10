@@ -20,10 +20,13 @@ class OpenVINOModel:
 
             tokenizer = AutoTokenizer.from_pretrained(self.path, local_files_only=True)
             hint = "THROUGHPUT" if self.num_requests > 1 else "LATENCY"
-            compiled = Core().compile_model(self.path / "openvino_model.xml", "CPU", {
+            config: dict[str, object] = {
                 "PERFORMANCE_HINT": hint,
                 "INFERENCE_NUM_THREADS": int(environ.get("OMP_NUM_THREADS", "2")),
-            })
+            }
+            if self.num_requests > 1:
+                config["NUM_STREAMS"] = str(self.num_requests)
+            compiled = Core().compile_model(self.path / "openvino_model.xml", "CPU", config)
             inputs = [port.get_any_name() for port in compiled.inputs]
             output_port = compiled.output(0)
             pool: Queue = Queue(maxsize=self.num_requests)

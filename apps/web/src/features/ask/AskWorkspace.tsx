@@ -925,12 +925,10 @@ export function AskWorkspace({
                               {copiedTurnIndex === index ? (
                                 <>
                                   <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                  Đã sao chép
                                 </>
                               ) : (
                                 <>
                                   <Copy className="h-3.5 w-3.5" />
-                                  Sao chép
                                 </>
                               )}
                             </Button>
@@ -960,7 +958,7 @@ export function AskWorkspace({
                                   disabled={feedbackSaving}
                                   aria-label="Câu trả lời chưa tốt"
                                   aria-pressed={turn.feedback?.rating === "down"}
-                                  title="Chưa tốt / góp ý cải thiện"
+                                  title="Chưa tốt"
                                   className={cn(
                                     "h-7 w-7",
                                     turn.feedback?.rating === "down"

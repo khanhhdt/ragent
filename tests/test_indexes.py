@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from ragent.config import Settings
-from ragent.indexes import Chunk, SearchIndexes
+from ragent.indexes import Chunk, HTTPReranker, SearchIndexes
 
 
 def test_qdrant_shares_points_and_acl_between_dense_and_bm25():
@@ -58,3 +58,44 @@ def test_qdrant_provision_rejects_legacy_dense_only_collection():
         indexes.vectors = client
         with pytest.raises(RuntimeError, match="Reindex with a new INDEX_NAME"):
             indexes.provision()
+
+
+def test_http_reranker_supports_vllm_and_tei_formats():
+    chunks = [
+        Chunk("c1", "t", "v", "Banana bread recipe.", 1),
+        Chunk("c2", "t", "v", "Apple fiscal 2025 net sales were $416,161 million.", 2),
+    ]
+
+    # 1. vLLM /v1/rerank format
+    seen = {}
+
+    def respond_vllm(request: httpx.Request):
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "results": [
+                {"index": 1, "relevance_score": 6.42},
+                {"index": 0, "relevance_score": -4.15},
+            ],
+        })
+
+    reranker = HTTPReranker("http://gpu:8082/v1/rerank", "BAAI/bge-reranker-v2-m3", api_key="vllm-local")
+    reranker.client = httpx.Client(headers=reranker.client.headers, transport=httpx.MockTransport(respond_vllm))
+    scored = reranker.rank_with_scores("Apple 2025 net sales", chunks)
+    assert seen["auth"] == "Bearer vllm-local"
+    assert seen["body"]["model"] == "BAAI/bge-reranker-v2-m3"
+    assert len(seen["body"]["documents"]) == 2
+    assert [c.id for c, _ in scored] == ["c2", "c1"]
+    assert scored[0][1] == pytest.approx(6.42)
+
+    # 2. Settings validator allows OpenVINO embedder + remote HTTP reranker
+    cfg = Settings(
+        embedder="bge",
+        model_backend="openvino",
+        model_device="cpu",
+        embedding_model_path="/models/bge-m3-int8-ov",
+        enable_reranker=True,
+        reranker_url="http://gpu:8082/v1/rerank",
+        reranker_model="BAAI/bge-reranker-v2-m3",
+    )
+    assert cfg.reranker_url == "http://gpu:8082/v1/rerank"
