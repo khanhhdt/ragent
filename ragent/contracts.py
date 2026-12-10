@@ -117,7 +117,26 @@ class ChatResult(BaseModel):
 
 class ChatResponse(ChatResult):
     conversation_id: str
+    message_id: str | None = None
     model: str
+
+
+FeedbackRating = Literal["up", "down"]
+FeedbackReason = Literal["wrong_answer", "missing_info", "bad_citation", "incomplete", "other"]
+
+
+class FeedbackRequest(BaseModel):
+    rating: FeedbackRating
+    reason: FeedbackReason | None = None
+    comment: str | None = Field(default=None, max_length=500)
+
+
+class FeedbackResponse(BaseModel):
+    message_id: str
+    rating: FeedbackRating
+    reason: FeedbackReason | None = None
+    comment: str | None = None
+    updated_at: str
 
 
 class ACLRequest(BaseModel):

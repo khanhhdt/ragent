@@ -1,4 +1,6 @@
 import json
+from collections import Counter
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
@@ -6,11 +8,20 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from ragent.contracts import ChatRequest, ChatResponse, EvaluationRequest, JobAccepted, SearchHit, SearchRequest
+from ragent.contracts import (
+    ChatRequest,
+    ChatResponse,
+    EvaluationRequest,
+    FeedbackRequest,
+    FeedbackResponse,
+    JobAccepted,
+    SearchHit,
+    SearchRequest,
+)
 from ragent.gateway import GatewayUnavailable
 from ragent.jobs import enqueue
-from ragent.models import Conversation, EvaluationRun, Member, Message, utc_time
-from ragent.observability import operation
+from ragent.models import Conversation, EvaluationRun, Member, Message, MessageFeedback, new_id, utc_time, utcnow
+from ragent.observability import CHAT_FEEDBACK, logger, operation
 from ragent.rag.retrieval import ProviderForbidden, RetrievalUnavailable
 from ragent.security import permitted_versions
 
@@ -70,11 +81,12 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
                 stream = Conversation(tenant_id=member.tenant_id, member_id=member.id)
                 db.add(stream)
                 db.flush()
+            msg_id = new_id()
             result = ChatResponse(
-                **answer.model_dump(), conversation_id=stream.id, model=services.gateway.model,
+                **answer.model_dump(), conversation_id=stream.id, message_id=msg_id, model=services.gateway.model,
             )
             db.add(Message(
-                conversation_id=stream.id, question=payload.question,
+                id=msg_id, conversation_id=stream.id, question=payload.question,
                 response=result.model_dump(), source_versions=versions,
             ))
             db.commit()
@@ -132,11 +144,12 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
                         conv = Conversation(tenant_id=actor.tenant_id, member_id=actor.id)
                         session.add(conv)
                         session.flush()
+                    msg_id = new_id()
                     result = ChatResponse(
-                        **answer.model_dump(), conversation_id=conv.id, model=services.gateway.model,
+                        **answer.model_dump(), conversation_id=conv.id, message_id=msg_id, model=services.gateway.model,
                     )
                     session.add(Message(
-                        conversation_id=conv.id, question=payload.question,
+                        id=msg_id, conversation_id=conv.id, question=payload.question,
                         response=result.model_dump(), source_versions=versions,
                     ))
                     session.commit()
@@ -193,6 +206,29 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         summaries.sort(key=lambda item: (item["updated_at"], item["id"]), reverse=True)
         return summaries[:page_limit]
 
+    def serialize_feedback(fb: MessageFeedback) -> dict:
+        return {
+            "message_id": fb.message_id,
+            "rating": fb.rating,
+            "reason": fb.reason,
+            "comment": fb.comment,
+            "updated_at": utc_time(fb.updated_at).isoformat(),
+        }
+
+    def owned_message(db: Session, member: Member, message_id: UUID) -> Message:
+        row = db.scalar(
+            select(Message)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Message.id == str(message_id),
+                Conversation.tenant_id == member.tenant_id,
+                Conversation.member_id == member.id,
+            )
+        )
+        if not row:
+            raise HTTPException(404, "Message not found")
+        return row
+
     @router.get("/v1/conversations/{conversation_id}")
     def history(conversation_id: UUID, db: DB, member: Actor):
         stream = conversation(db, member, conversation_id)
@@ -201,18 +237,141 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         ).limit(50)))
         version_ids = list({version for message in messages for version in message.source_versions})
         allowed = permitted_versions(db, member, version_ids)
-        return [
-            {"question": message.question, "response": message.response}
-            for message in reversed(messages) if set(message.source_versions).issubset(allowed)
-        ]
+        visible = [message for message in reversed(messages) if set(message.source_versions).issubset(allowed)]
+        msg_ids = [message.id for message in visible]
+        feedback_by_msg: dict[str, MessageFeedback] = {}
+        if msg_ids:
+            for fb in db.scalars(select(MessageFeedback).where(MessageFeedback.message_id.in_(msg_ids))):
+                feedback_by_msg[fb.message_id] = fb
+        result_turns = []
+        for message in visible:
+            resp = dict(message.response or {})
+            resp.setdefault("message_id", message.id)
+            fb = feedback_by_msg.get(message.id)
+            result_turns.append({
+                "message_id": message.id,
+                "question": message.question,
+                "response": resp,
+                "feedback": serialize_feedback(fb) if fb else None,
+            })
+        return result_turns
 
     @router.delete("/v1/conversations/{conversation_id}")
     def delete_conversation(conversation_id: UUID, db: DB, member: Actor):
         stream = conversation(db, member, conversation_id)
+        msg_ids = list(db.scalars(select(Message.id).where(Message.conversation_id == stream.id)))
+        if msg_ids:
+            db.execute(delete(MessageFeedback).where(MessageFeedback.message_id.in_(msg_ids)))
         db.execute(delete(Message).where(Message.conversation_id == stream.id))
         db.delete(stream)
         db.commit()
         return {"id": stream.id, "status": "deleted"}
+
+    @router.put("/v1/messages/{message_id}/feedback", response_model=FeedbackResponse)
+    def upsert_feedback(message_id: UUID, payload: FeedbackRequest, db: DB, member: Actor):
+        msg = owned_message(db, member, message_id)
+        now = utcnow()
+        reason = payload.reason if payload.rating == "down" else None
+        comment = payload.comment.strip() if payload.comment and payload.comment.strip() else None
+        existing = db.scalar(select(MessageFeedback).where(MessageFeedback.message_id == msg.id))
+        if existing is None:
+            existing = MessageFeedback(
+                tenant_id=member.tenant_id,
+                message_id=msg.id,
+                member_id=member.id,
+                rating=payload.rating,
+                reason=reason,
+                comment=comment,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(existing)
+        else:
+            existing.rating = payload.rating
+            existing.reason = reason
+            existing.comment = comment
+            existing.updated_at = now
+        db.commit()
+        CHAT_FEEDBACK.labels(payload.rating, reason or "none").inc()
+        logger.info(
+            "chat_feedback tenant=%s message=%s rating=%s reason=%s",
+            member.tenant_id, msg.id, payload.rating, reason or "none",
+        )
+        return FeedbackResponse(**serialize_feedback(existing))
+
+    @router.delete("/v1/messages/{message_id}/feedback")
+    def delete_feedback(message_id: UUID, db: DB, member: Actor):
+        msg = owned_message(db, member, message_id)
+        db.execute(delete(MessageFeedback).where(MessageFeedback.message_id == msg.id))
+        db.commit()
+        return {"message_id": msg.id, "status": "deleted"}
+
+    @router.get("/v1/evaluations/feedback")
+    def list_feedback(
+        db: DB,
+        member: Actor,
+        rating: Literal["up", "down"] | None = None,
+        limit: int = 50,
+    ):
+        if member.role not in {"operator", "admin"}:
+            raise HTTPException(403, "Operator or admin role required")
+        page_limit = min(200, max(1, limit))
+        rows = db.execute(
+            select(MessageFeedback, Message, Member)
+            .join(Message, Message.id == MessageFeedback.message_id)
+            .join(Member, Member.id == MessageFeedback.member_id)
+            .where(MessageFeedback.tenant_id == member.tenant_id)
+            .order_by(MessageFeedback.updated_at.desc(), MessageFeedback.id.desc())
+        ).all()
+
+        all_versions = list({ver for _, msg, _ in rows for ver in (msg.source_versions or [])})
+        allowed = permitted_versions(db, member, all_versions)
+
+        up_count = 0
+        down_count = 0
+        reasons: Counter[str] = Counter()
+        items: list[dict] = []
+        for fb, msg, author in rows:
+            if fb.rating == "up":
+                up_count += 1
+            else:
+                down_count += 1
+                if fb.reason:
+                    reasons[fb.reason] += 1
+            if rating and fb.rating != rating:
+                continue
+            if len(items) >= page_limit:
+                continue
+            readable = set(msg.source_versions or []).issubset(allowed)
+            resp = msg.response or {}
+            citations = resp.get("citations") or []
+            items.append({
+                "message_id": fb.message_id,
+                "rating": fb.rating,
+                "reason": fb.reason,
+                "comment": fb.comment,
+                "status": resp.get("status", "unknown"),
+                "question": msg.question if readable else "[Nội dung ngoài phạm vi quyền đọc]",
+                "answer": resp.get("answer", "") if readable else "",
+                "citations_count": len(citations),
+                "cited_titles": list(dict.fromkeys(c.get("title", "") for c in citations if c.get("title"))) if readable else [],
+                "member_name": author.display_name or author.subject,
+                "readable": readable,
+                "created_at": utc_time(fb.created_at).isoformat(),
+                "updated_at": utc_time(fb.updated_at).isoformat(),
+            })
+
+        total = up_count + down_count
+        return {
+            "summary": {
+                "total": total,
+                "up": up_count,
+                "down": down_count,
+                "satisfaction_rate": round(up_count / total, 4) if total else None,
+                "by_reason": dict(reasons),
+            },
+            "items": items,
+        }
 
     @router.get("/v1/evaluations/datasets")
     def list_evaluation_datasets(member: Actor):

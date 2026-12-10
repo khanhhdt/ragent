@@ -21,17 +21,58 @@ export type Citation = {
   chunk_id: string;
 };
 
+export type FeedbackRating = "up" | "down";
+export type FeedbackReason = "wrong_answer" | "missing_info" | "bad_citation" | "incomplete" | "other";
+
+export type MessageFeedback = {
+  message_id: string;
+  rating: FeedbackRating;
+  reason?: FeedbackReason | null;
+  comment?: string | null;
+  updated_at: string;
+};
+
 export type Answer = {
   status: string;
   answer: string;
   citations: Citation[];
   conversation_id: string;
+  message_id?: string | null;
   model?: string;
 };
 
 export type ChatTurn = {
+  message_id?: string;
   question: string;
   response: Answer;
+  feedback?: MessageFeedback | null;
+};
+
+export type FeedbackLogItem = {
+  message_id: string;
+  rating: FeedbackRating;
+  reason?: FeedbackReason | null;
+  comment?: string | null;
+  status: string;
+  question: string;
+  answer: string;
+  citations_count: number;
+  cited_titles: string[];
+  member_name: string;
+  readable: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FeedbackReport = {
+  summary: {
+    total: number;
+    up: number;
+    down: number;
+    satisfaction_rate: number | null;
+    by_reason: Record<string, number>;
+  };
+  items: FeedbackLogItem[];
 };
 
 export type ConversationSummary = {

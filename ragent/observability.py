@@ -17,6 +17,7 @@ LATENCY = Histogram(
 )
 OPERATIONS = Counter("ragent_operations_total", "Operation outcomes", ["operation", "outcome"])
 CHAT_OUTCOMES = Counter("ragent_chat_outcomes_total", "RAG chat outcomes by reason", ["status", "reason"])
+CHAT_FEEDBACK = Counter("ragent_chat_feedback_total", "User feedback ratings on RAG answers", ["rating", "reason"])
 HTTP_REQUESTS = Counter("ragent_http_requests_total", "API request outcomes", ["status_class"])
 JOB_FAILURES = Counter("ragent_jobs_failed_total", "Terminal background job failures", ["kind"])
 EVAL_RECALL = Gauge("ragent_evaluation_recall_at_10", "Latest hybrid evaluation recall")

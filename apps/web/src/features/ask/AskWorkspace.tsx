@@ -14,6 +14,8 @@ import {
   Sparkles,
   Square,
   SquarePen,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   X,
 } from "lucide-react";
@@ -24,7 +26,10 @@ import type {
   ConversationSummary,
   DocumentRow,
   Facets,
+  FeedbackRating,
+  FeedbackReason,
   Hit,
+  MessageFeedback,
   QueryFilters,
   SourceSelection,
   StreamStatus,
@@ -45,6 +50,18 @@ const SAMPLE_PROMPTS = [
   "Xin chào!",
   "Bạn có thể giúp gì cho tôi?",
 ];
+
+const FEEDBACK_REASONS: { value: FeedbackReason; label: string }[] = [
+  { value: "wrong_answer", label: "Sai thông tin" },
+  { value: "missing_info", label: "Không tìm thấy / Thiếu ý" },
+  { value: "bad_citation", label: "Trích dẫn chưa khớp" },
+  { value: "incomplete", label: "Trả lời chưa đầy đủ" },
+  { value: "other", label: "Khác" },
+];
+
+const FEEDBACK_REASON_LABELS: Record<string, string> = Object.fromEntries(
+  FEEDBACK_REASONS.map((item) => [item.value, item.label]),
+);
 
 function toApiFilters(state: FilterState): QueryFilters | undefined {
   const filters: QueryFilters = {};
@@ -113,6 +130,10 @@ export function AskWorkspace({
   });
   const [selectedSource, setSelectedSource] = useState<SourceSelection | null>(null);
   const [copiedTurnIndex, setCopiedTurnIndex] = useState<number | null>(null);
+  const [feedbackEditorIndex, setFeedbackEditorIndex] = useState<number | null>(null);
+  const [feedbackReason, setFeedbackReason] = useState<FeedbackReason | "">("");
+  const [feedbackComment, setFeedbackComment] = useState("");
+  const [feedbackSaving, setFeedbackSaving] = useState(false);
   const [deleteConvTarget, setDeleteConvTarget] = useState<ConversationSummary | null>(null);
   const toast = useToast();
 
@@ -249,6 +270,7 @@ export function AskWorkspace({
     setStreamingText("");
     setStreamStatus(null);
     setSelectedSource(null);
+    setFeedbackEditorIndex(null);
     setError("");
     setShowMobileHistory(false);
     setTimeout(() => textareaRef.current?.focus(), 0);
@@ -263,6 +285,7 @@ export function AskWorkspace({
       setTurns(history);
       setActiveConversationId(conversationId);
       setSelectedSource(null);
+      setFeedbackEditorIndex(null);
       setShowMobileHistory(false);
     } catch (caught) {
       setError(errorMessage(caught));
@@ -379,7 +402,10 @@ export function AskWorkspace({
 
         resetStreamSmoother();
         setActiveConversationId(answer.conversation_id);
-        setTurns((prev) => [...prev, { question: trimmed, response: answer }]);
+        setTurns((prev) => [
+          ...prev,
+          { message_id: answer.message_id || undefined, question: trimmed, response: answer, feedback: null },
+        ]);
         setPendingQuestion(null);
         setStreamingText("");
         setStreamStatus(null);
@@ -425,6 +451,90 @@ export function AskWorkspace({
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void runQuery(query);
+    }
+  }
+
+  function getTurnMessageId(turn: ChatTurn): string | null {
+    return turn.message_id || turn.response.message_id || null;
+  }
+
+  async function saveFeedback(
+    index: number,
+    rating: FeedbackRating,
+    reason?: FeedbackReason | "",
+    comment?: string,
+    silent = false,
+  ) {
+    const turn = turns[index];
+    const messageId = turn ? getTurnMessageId(turn) : null;
+    if (!messageId) {
+      toast.error("Không tìm thấy mã tin nhắn để lưu phản hồi.");
+      return;
+    }
+    setFeedbackSaving(true);
+    try {
+      const payload: { rating: FeedbackRating; reason?: FeedbackReason; comment?: string } = { rating };
+      if (rating === "down") {
+        if (reason) payload.reason = reason;
+        if (comment?.trim()) payload.comment = comment.trim();
+      }
+      const saved = await api<MessageFeedback>(`/v1/messages/${messageId}/feedback`, json("PUT", payload));
+      setTurns((prev) =>
+        prev.map((item, idx) => (idx === index ? { ...item, feedback: saved } : item)),
+      );
+      if (!silent) {
+        toast.success(rating === "up" ? "Cảm ơn phản hồi tích cực của bạn!" : "Đã lưu góp ý cải thiện.");
+      }
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+    } finally {
+      setFeedbackSaving(false);
+    }
+  }
+
+  async function removeFeedback(index: number) {
+    const turn = turns[index];
+    const messageId = turn ? getTurnMessageId(turn) : null;
+    if (!messageId) return;
+    setFeedbackSaving(true);
+    try {
+      await api(`/v1/messages/${messageId}/feedback`, { method: "DELETE" });
+      setTurns((prev) =>
+        prev.map((item, idx) => (idx === index ? { ...item, feedback: null } : item)),
+      );
+      if (feedbackEditorIndex === index) {
+        setFeedbackEditorIndex(null);
+      }
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+    } finally {
+      setFeedbackSaving(false);
+    }
+  }
+
+  function handleThumbUp(index: number) {
+    const current = turns[index]?.feedback;
+    if (feedbackEditorIndex === index) {
+      setFeedbackEditorIndex(null);
+    }
+    if (current?.rating === "up") {
+      void removeFeedback(index);
+      return;
+    }
+    void saveFeedback(index, "up");
+  }
+
+  function handleThumbDown(index: number) {
+    const current = turns[index]?.feedback;
+    if (current?.rating === "down" && feedbackEditorIndex !== index) {
+      void removeFeedback(index);
+      return;
+    }
+    setFeedbackReason(current?.reason || "");
+    setFeedbackComment(current?.comment || "");
+    setFeedbackEditorIndex(index);
+    if (current?.rating !== "down") {
+      void saveFeedback(index, "down", current?.reason || "", current?.comment || "", true);
     }
   }
 
@@ -804,35 +914,158 @@ export function AskWorkspace({
                         )}
 
                         {/* Subtle ChatGPT/Gemini action bar */}
-                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-                            onClick={() => void copyTurnAnswer(turn, index)}
-                          >
-                            {copiedTurnIndex === index ? (
-                              <>
-                                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                Đã sao chép
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3.5 w-3.5" />
-                                Sao chép
-                              </>
-                            )}
-                          </Button>
-                          {turn.response.citations.length > 0 && !selectedSource && (
+                        <div className="space-y-2 pt-0.5">
+                          <div className="flex flex-wrap items-center gap-1">
                             <Button
                               variant="ghost"
                               size="sm"
                               className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-                              onClick={() => selectCitation(turn.response.citations[0])}
+                              onClick={() => void copyTurnAnswer(turn, index)}
                             >
-                              <FileText className="h-3.5 w-3.5" />
-                              Xem nguồn ({turn.response.citations.length})
+                              {copiedTurnIndex === index ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  Đã sao chép
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5" />
+                                  Sao chép
+                                </>
+                              )}
                             </Button>
+
+                            {getTurnMessageId(turn) && (
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={feedbackSaving}
+                                  aria-label="Câu trả lời hữu ích"
+                                  aria-pressed={turn.feedback?.rating === "up"}
+                                  title="Hữu ích"
+                                  className={cn(
+                                    "h-7 w-7",
+                                    turn.feedback?.rating === "up"
+                                      ? "bg-emerald-500/12 text-emerald-600 hover:bg-emerald-500/20 hover:text-emerald-700 dark:text-emerald-400"
+                                      : "text-muted-foreground hover:text-foreground",
+                                  )}
+                                  onClick={() => handleThumbUp(index)}
+                                >
+                                  <ThumbsUp className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={feedbackSaving}
+                                  aria-label="Câu trả lời chưa tốt"
+                                  aria-pressed={turn.feedback?.rating === "down"}
+                                  title="Chưa tốt / góp ý cải thiện"
+                                  className={cn(
+                                    "h-7 w-7",
+                                    turn.feedback?.rating === "down"
+                                      ? "bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 hover:text-amber-800 dark:text-amber-300"
+                                      : "text-muted-foreground hover:text-foreground",
+                                  )}
+                                  onClick={() => handleThumbDown(index)}
+                                >
+                                  <ThumbsDown className="h-3.5 w-3.5" />
+                                </Button>
+                              </>
+                            )}
+
+                            {turn.response.citations.length > 0 && !selectedSource && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                onClick={() => selectCitation(turn.response.citations[0])}
+                              >
+                                <FileText className="h-3.5 w-3.5" />
+                                Xem nguồn ({turn.response.citations.length})
+                              </Button>
+                            )}
+
+                            {turn.feedback?.rating === "down" &&
+                              feedbackEditorIndex !== index &&
+                              (turn.feedback.reason || turn.feedback.comment) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFeedbackReason(turn.feedback?.reason || "");
+                                    setFeedbackComment(turn.feedback?.comment || "");
+                                    setFeedbackEditorIndex(index);
+                                  }}
+                                  className="ml-1 cursor-pointer rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                                >
+                                  Đã góp ý
+                                  {turn.feedback.reason
+                                    ? ` · ${FEEDBACK_REASON_LABELS[turn.feedback.reason] || turn.feedback.reason}`
+                                    : ""}
+                                </button>
+                              )}
+                          </div>
+
+                          {feedbackEditorIndex === index && (
+                            <div className="space-y-2.5 rounded-xl border border-border bg-muted/35 p-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-medium text-foreground">
+                                  Điều gì chưa ổn với câu trả lời này?
+                                </span>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-6 w-6 text-muted-foreground"
+                                  aria-label="Đóng khung góp ý"
+                                  onClick={() => setFeedbackEditorIndex(null)}
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {FEEDBACK_REASONS.map((item) => {
+                                  const selected = feedbackReason === item.value;
+                                  return (
+                                    <button
+                                      key={item.value}
+                                      type="button"
+                                      onClick={() => setFeedbackReason(selected ? "" : item.value)}
+                                      className={cn(
+                                        "cursor-pointer rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+                                        selected
+                                          ? "border-primary bg-primary text-primary-foreground"
+                                          : "border-border bg-card text-foreground/85 hover:border-primary/40",
+                                      )}
+                                    >
+                                      {item.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Input
+                                  value={feedbackComment}
+                                  maxLength={500}
+                                  onChange={(e) => setFeedbackComment(e.target.value)}
+                                  placeholder="Góp ý chi tiết hơn (không bắt buộc)…"
+                                  className="h-8 flex-1 text-xs"
+                                />
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  className="h-8 text-xs"
+                                  disabled={feedbackSaving}
+                                  onClick={() => {
+                                    void saveFeedback(index, "down", feedbackReason, feedbackComment).then(() => {
+                                      setFeedbackEditorIndex(null);
+                                    });
+                                  }}
+                                >
+                                  Gửi góp ý
+                                </Button>
+                              </div>
+                            </div>
                           )}
                         </div>
                       </div>

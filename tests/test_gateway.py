@@ -16,6 +16,8 @@ def test_api_gateway_retries_transient_failure_and_reads_streamed_json():
         payload = json.loads(request.content)
         assert payload["stream"] and payload["stream_options"]["include_usage"]
         assert payload["model"] == "model-under-test"
+        assert payload["temperature"] == 0.0
+        assert payload["max_tokens"] == 2048
         if attempts == 1:
             return httpx.Response(503)
         answer = json.dumps({"status": "answered", "claims": [

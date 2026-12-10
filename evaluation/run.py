@@ -299,6 +299,7 @@ def evaluate(
     *,
     modes: list[str] | None = None,
     include_router: bool = True,
+    trace_sink: list[dict] | None = None,
 ):
     content = path.read_bytes()
     suite = Corpus.model_validate_json(content)
@@ -382,6 +383,25 @@ def evaluate(
 
                 if generate:
                     answer, _ = services.rag.answer(db, member, effective_q, chunks)
+                    if trace_sink is not None:
+                        trace_sink.append({
+                            "id": case.id,
+                            "mode": mode,
+                            "split": case.split,
+                            "category": cat,
+                            "domain": case.domain,
+                            "language": case.language,
+                            "user_input": case.question,
+                            "effective_query": effective_q,
+                            "retrieved_contexts": [chunk.text for chunk in chunks[:8]],
+                            "retrieved_titles": [hit.title for hit in hits[:10]],
+                            "response": answer.answer,
+                            "status": answer.status,
+                            "citations": [c.model_dump() for c in answer.citations],
+                            "reference": case.expected,
+                            "expected_aliases": list(case.expected_aliases),
+                            "relevant_titles": list(case.relevant_titles),
+                        })
                     if not case.relevant_titles:
                         abstained = answer.status == "insufficient_evidence"
                         totals["abstention_accuracy"].append(abstained)
@@ -446,6 +466,7 @@ def main():
     parser.add_argument("--retrieval-only", action="store_true")
     parser.add_argument("--skip-router", action="store_true")
     parser.add_argument("--modes", help="Comma-separated modes: bm25,vector,hybrid,hybrid_rerank")
+    parser.add_argument("--save-traces", type=Path, help="Save per-case RAG traces (JSON) for RAGAS evaluation")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--operator-id", help="Member ID of the authorized pilot operator")
     parser.add_argument("--member-id", help="Member ID to run evaluation as (demo/local CLI)")
@@ -463,6 +484,7 @@ def main():
             parser.error("Seed an active member/operator account before running evaluation")
         if services.settings.deployment == "pilot" and member.role != "operator":
             parser.error("Pilot evaluation requires an active operator account")
+        traces: list[dict] | None = [] if args.save_traces else None
         report = evaluate(
             db,
             services,
@@ -472,7 +494,11 @@ def main():
             not args.retrieval_only,
             modes=requested_modes,
             include_router=not args.skip_router,
+            trace_sink=traces,
         )
+    if args.save_traces and traces is not None:
+        args.save_traces.parent.mkdir(parents=True, exist_ok=True)
+        args.save_traces.write_text(json.dumps(traces, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     output = json.dumps(report, indent=2, ensure_ascii=False)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
-import { Code2, FlaskConical, Play, Route } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Code2, Download, FlaskConical, Play, RefreshCw, Route, ThumbsDown, ThumbsUp } from "lucide-react";
 import { api, json } from "@/lib/api";
-import type { Evaluation, EvaluationDatasetInfo } from "@/lib/types";
-import { errorMessage } from "@/lib/utils";
+import type { Evaluation, EvaluationDatasetInfo, FeedbackReport } from "@/lib/types";
+import { cn, errorMessage } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -21,6 +21,10 @@ const metricLabels: Record<string, string> = {
   reference_match: "Khớp đáp án",
   citation_accuracy: "Chính xác trích dẫn",
   abstention_accuracy: "Từ chối đúng",
+  ragas_faithfulness: "RAGAS Faithfulness",
+  ragas_response_relevancy: "RAGAS Relevancy",
+  ragas_context_recall: "RAGAS Context Recall",
+  ragas_factual_correctness: "RAGAS Factual",
 };
 
 const routerMetricLabels: Record<string, string> = {
@@ -41,6 +45,14 @@ const categoryLabels: Record<string, string> = {
   general: "Chung",
 };
 
+const feedbackReasonLabels: Record<string, string> = {
+  wrong_answer: "Sai thông tin",
+  missing_info: "Không tìm thấy / Thiếu ý",
+  bad_citation: "Trích dẫn chưa khớp",
+  incomplete: "Trả lời chưa đầy đủ",
+  other: "Khác",
+};
+
 export function EvalPage() {
   const [datasets, setDatasets] = useState<EvaluationDatasetInfo[]>([]);
   const [selectedDataset, setSelectedDataset] = useState("golden-bizdocbench-v1");
@@ -48,7 +60,60 @@ export function EvalPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showRawJson, setShowRawJson] = useState(false);
+  const [feedbackReport, setFeedbackReport] = useState<FeedbackReport | null>(null);
+  const [feedbackFilter, setFeedbackFilter] = useState<"all" | "down" | "up">("all");
+  const [loadingFeedback, setLoadingFeedback] = useState(false);
   const toast = useToast();
+
+  const loadFeedback = useCallback(async (rating: "all" | "down" | "up", announce = false) => {
+    setLoadingFeedback(true);
+    try {
+      const qs = rating === "all" ? "?limit=50" : `?rating=${rating}&limit=50`;
+      const data = await api<FeedbackReport>(`/v1/evaluations/feedback${qs}`);
+      setFeedbackReport(data);
+      if (announce) toast.info("Đã làm mới log phản hồi người dùng.");
+    } catch {
+      // Ignore silently if user lacks feedback view permission
+    } finally {
+      setLoadingFeedback(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    void loadFeedback(feedbackFilter);
+  }, [feedbackFilter, loadFeedback]);
+
+  function exportNegativeCases() {
+    const items = (feedbackReport?.items || []).filter((item) => item.rating === "down" && item.readable);
+    if (items.length === 0) {
+      toast.info("Chưa có phản hồi tiêu cực nào để xuất mẫu Golden Dataset.");
+      return;
+    }
+    const payload = {
+      version: "golden-feedback-draft",
+      description: "Các câu hỏi xuất từ phản hồi 👎 của người dùng để rà soát và bổ sung vào Golden Dataset.",
+      cases: items.map((item, idx) => ({
+        id: `fb-${idx + 1}-${item.message_id.slice(0, 8)}`,
+        language: /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(item.question)
+          ? "vi"
+          : "en",
+        split: "tune",
+        category: item.reason || "single_hop",
+        question: item.question,
+        expected: "",
+        relevant_titles: item.cited_titles,
+        feedback_comment: item.comment || "",
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2) + "\n"], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `ragent-feedback-cases-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    toast.success(`Đã xuất ${items.length} câu hỏi mẫu sang JSON.`);
+  }
 
   useEffect(() => {
     void api<EvaluationDatasetInfo[]>("/v1/evaluations/datasets")
@@ -295,6 +360,158 @@ export function EvalPage() {
           </Card>
         </div>
       )}
+
+      {/* User feedback log & Evaluation Flywheel */}
+      <Card className="p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold">Phản hồi người dùng (👍 / 👎)</h3>
+              {feedbackReport && (
+                <Badge variant="outline">{feedbackReport.summary.total} phản hồi</Badge>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Theo dõi mức độ hài lòng thực tế và xuất các ca bị 👎 sang mẫu Golden Dataset để cải thiện RAG liên tục.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg bg-muted p-0.5">
+              {(
+                [
+                  ["all", "Tất cả"],
+                  ["down", "Cần xem lại (👎)"],
+                  ["up", "Hữu ích (👍)"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setFeedbackFilter(value)}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                    feedbackFilter === value
+                      ? "bg-card text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              disabled={loadingFeedback}
+              onClick={() => void loadFeedback(feedbackFilter, true)}
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", loadingFeedback && "animate-spin")} />
+              Làm mới
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-8 text-xs"
+              disabled={!feedbackReport?.items.some((i) => i.rating === "down" && i.readable)}
+              onClick={exportNegativeCases}
+            >
+              <Download className="h-3.5 w-3.5" />
+              Xuất JSON (Golden)
+            </Button>
+          </div>
+        </div>
+
+        {feedbackReport && (
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <p className="text-xs text-muted-foreground">Tổng phản hồi</p>
+              <p className="mt-1 font-mono text-lg font-semibold">{feedbackReport.summary.total}</p>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <p className="text-xs text-muted-foreground">Tỷ lệ hài lòng</p>
+              <p className="mt-1 font-mono text-lg font-semibold">
+                {feedbackReport.summary.satisfaction_rate !== null
+                  ? `${Math.round(feedbackReport.summary.satisfaction_rate * 100)}%`
+                  : "—"}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <p className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <ThumbsUp className="h-3 w-3 text-emerald-600 dark:text-emerald-400" /> Hữu ích
+              </p>
+              <p className="mt-1 font-mono text-lg font-semibold">{feedbackReport.summary.up}</p>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <p className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <ThumbsDown className="h-3 w-3 text-amber-600 dark:text-amber-400" /> Cần xem lại
+              </p>
+              <p className="mt-1 font-mono text-lg font-semibold">{feedbackReport.summary.down}</p>
+            </div>
+          </div>
+        )}
+
+        {feedbackReport && Object.keys(feedbackReport.summary.by_reason).length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-muted-foreground">Phân loại lỗi 👎:</span>
+            {Object.entries(feedbackReport.summary.by_reason).map(([reason, count]) => (
+              <Badge key={reason} variant="warning">
+                {feedbackReasonLabels[reason] || reason}: {count}
+              </Badge>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-4">
+          {!feedbackReport || feedbackReport.items.length === 0 ? (
+            <EmptyState
+              icon={<ThumbsUp className="h-5 w-5" />}
+              title="Chưa có phản hồi nào"
+              description="Khi người dùng bấm 👍 hoặc 👎 dưới câu trả lời ở tab Hỏi đáp, log sẽ hiển thị tại đây."
+            />
+          ) : (
+            <div className="divide-y divide-border rounded-lg border border-border">
+              {feedbackReport.items.map((item) => (
+                <div key={item.message_id} className="space-y-1.5 p-3.5 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={item.rating === "up" ? "success" : "warning"}>
+                        {item.rating === "up" ? (
+                          <ThumbsUp className="h-3 w-3" />
+                        ) : (
+                          <ThumbsDown className="h-3 w-3" />
+                        )}
+                        {item.rating === "up" ? "Hữu ích" : "Chưa tốt"}
+                      </Badge>
+                      {item.reason && (
+                        <Badge variant="outline">
+                          {feedbackReasonLabels[item.reason] || item.reason}
+                        </Badge>
+                      )}
+                      {item.status === "insufficient_evidence" && (
+                        <Badge variant="secondary">Thiếu bằng chứng</Badge>
+                      )}
+                      <span className="text-xs text-muted-foreground">{item.member_name}</span>
+                    </div>
+                    <span className="text-xs text-muted-foreground">
+                      {new Date(item.updated_at).toLocaleString("vi-VN")}
+                    </span>
+                  </div>
+                  <p className="font-medium text-foreground">{item.question}</p>
+                  {item.answer && (
+                    <p className="line-clamp-2 text-xs text-muted-foreground">{item.answer}</p>
+                  )}
+                  {item.comment && (
+                    <p className="rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-foreground">
+                      Góp ý: “{item.comment}”
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Card>
     </div>
   );
 }
