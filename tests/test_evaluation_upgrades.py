@@ -25,7 +25,8 @@ def test_golden_bizdocbench_v1_validates_and_is_listed():
         categories
     )
     listed = {item["id"] for item in list_datasets(str(eval_dir))}
-    assert {"golden-v1", "golden-bizdocbench-v1"}.issubset(listed)
+    assert "golden-bizdocbench-v1" in listed
+    assert "golden-v1" not in listed
 
 
 def test_evidence_recall_normalizes_table_delimiters():

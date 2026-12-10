@@ -461,7 +461,7 @@ def evaluate_run(db, services, item: EvaluationRun):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", type=Path, default=Path("evaluation/golden-v1.json"))
+    parser.add_argument("--dataset", type=Path, default=Path("evaluation/golden-bizdocbench-v1.json"))
     parser.add_argument("--split", choices=["tune", "test", "all"], default="test")
     parser.add_argument("--retrieval-only", action="store_true")
     parser.add_argument("--skip-router", action="store_true")

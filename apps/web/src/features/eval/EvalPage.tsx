@@ -216,7 +216,7 @@ export function EvalPage() {
         <EmptyState
           icon={<FlaskConical className="h-5 w-5" />}
           title="Chưa có phiên đánh giá trong phiên này"
-          description="Chọn bộ dữ liệu chuẩn và nhấn “Chạy đánh giá” để kiểm chứng truy xuất, trích dẫn, bộ lọc metadata, hội thoại nối tiếp và Semantic Chitchat Router."
+          description="Kiểm chứng truy xuất, trích dẫn, bộ lọc metadata, hội thoại nối tiếp."
         />
       ) : (
         <div className="space-y-4">
