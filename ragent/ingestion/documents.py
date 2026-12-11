@@ -1,4 +1,5 @@
 import hashlib
+import html as std_html
 import io
 import json
 import logging
@@ -28,7 +29,7 @@ FORMATS = {
 }
 CHUNK_MAX_TOKENS = 256
 BGE_TOKENIZER_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
-PARSER_VERSION = "docling-hybrid-v1"
+PARSER_VERSION = "docling-hybrid-v2"
 logger = logging.getLogger("ragent")
 
 
@@ -163,8 +164,35 @@ def extract_chunks(
     return chunks
 
 
+_PAGE_MARKER_RE = re.compile(
+    r"^(?:page|trang|tr\.?|p\.?)\s*\d+(?:\s*(?:/|of|trên)\s*\d+)?$|^\d+\s*(?:/\s*\d+)?$",
+    re.IGNORECASE,
+)
+_DOCLING_COMMENT_RE = re.compile(r"<!--\s*(?:formula-not-decoded|image)\s*-->", re.IGNORECASE)
+_ALNUM_RE = re.compile(r"[0-9A-Za-zÀ-ỹ]")
+
+
+def _is_substantive_page_header(text: str) -> bool:
+    cleaned = " ".join((text or "").split()).strip(" -–—|:•·.")
+    if not cleaned or _PAGE_MARKER_RE.match(cleaned):
+        return False
+    alnum_count = len(_ALNUM_RE.findall(cleaned))
+    if alnum_count < 8:
+        return False
+    return len(cleaned.split()) >= 2 or alnum_count >= 12
+
+
+def _clean_ocr_entities(raw: str) -> str:
+    text = _DOCLING_COMMENT_RE.sub(" ", raw)
+    # Replace escaped OCR pipe noise inside Markdown table cells with a space so table
+    # column delimiters ('|') stay intact while removing raw '&#124;' artifacts.
+    text = text.replace("&#124;", " ")
+    return std_html.unescape(text)
+
+
 def _normalize_chunk_text(raw: str) -> str:
-    lines = [" ".join(line.split()) for line in raw.splitlines()]
+    cleaned = _clean_ocr_entities(raw)
+    lines = [" ".join(line.split()) for line in cleaned.splitlines()]
     lines = [line for line in lines if line]
     if not lines:
         return ""
@@ -174,11 +202,216 @@ def _normalize_chunk_text(raw: str) -> str:
     return " ".join(lines)
 
 
+def _item_page_no(item) -> int | None:
+    for prov in getattr(item, "prov", None) or ():
+        if getattr(prov, "page_no", None) is not None:
+            return prov.page_no
+    return None
+
+
+def _promote_to_section_header(document, item, text: str, level: int = 2):
+    """Replace a TextItem in-place in document.texts with a SectionHeaderItem sharing its ref."""
+    from docling_core.types.doc import ContentLayer, DocItemLabel, SectionHeaderItem
+
+    self_ref = getattr(item, "self_ref", None)
+    if not self_ref or not self_ref.startswith("#/texts/"):
+        item.content_layer = ContentLayer.BODY
+        item.label = DocItemLabel.SECTION_HEADER
+        item.text = text
+        return item
+    idx = int(self_ref.rsplit("/", 1)[-1])
+    if idx < 0 or idx >= len(document.texts):
+        return item
+    header = SectionHeaderItem(
+        self_ref=item.self_ref,
+        parent=item.parent,
+        children=list(item.children),
+        content_layer=ContentLayer.BODY,
+        label=DocItemLabel.SECTION_HEADER,
+        orig=getattr(item, "orig", None) or text,
+        text=text,
+        prov=list(getattr(item, "prov", None) or ()),
+        level=level,
+    )
+    document.texts[idx] = header
+    return header
+
+
+def _prepare_docling_document(document, *, is_pdf: bool):
+    """Normalize a DoclingDocument before chunking to avoid silent OCR/layout loss.
+
+    1. Recover OCR text from FormulaItems whose `text` is empty (`orig` -> `text`).
+    2. Promote substantive PAGE_HEADER items from FURNITURE -> BODY (and to SectionHeader
+       when context changes across PDF pages) while discarding bare page numbers.
+    3. Hoist meaningful text/heading/table/list descendants out of PictureItem containers
+       (which HybridChunker skips by default), coalescing fragmented OCR word tokens.
+    4. Insert a lightweight section reset on PDF page boundaries where a new page starts
+       with a standalone table or distinct header so stale headings from page P-1 do not
+       bleed into unrelated tables on page P.
+    """
+    from docling_core.types.doc import ContentLayer, DocItemLabel, PictureItem, RefItem, TableItem, TextItem
+
+    if not hasattr(document, "texts") or not hasattr(document, "body"):
+        return document
+
+    # 1. Recover FormulaItem OCR text (`orig` -> `text`) so serializer won't emit
+    #    `<!-- formula-not-decoded -->`.
+    for item in list(document.texts):
+        if getattr(item, "label", None) == DocItemLabel.FORMULA:
+            raw_text = (getattr(item, "text", None) or "").strip()
+            orig_text = (getattr(item, "orig", None) or "").strip()
+            if not raw_text and orig_text:
+                item.text = orig_text
+                item.label = DocItemLabel.TEXT
+            elif raw_text:
+                item.label = DocItemLabel.TEXT
+
+    # 2. Identify substantive PAGE_HEADER items and detect running vs context-changing headers.
+    header_norm_counts: dict[str, int] = {}
+    substantive_headers: list[tuple[object, str]] = []
+    for item in list(document.texts):
+        if getattr(item, "label", None) == DocItemLabel.PAGE_HEADER:
+            txt = " ".join((getattr(item, "text", None) or "").split()).strip()
+            if _is_substantive_page_header(txt):
+                norm = txt.lower()
+                header_norm_counts[norm] = header_norm_counts.get(norm, 0) + 1
+                substantive_headers.append((item, txt))
+
+    seen_running_headers: set[str] = set()
+    for item, txt in substantive_headers:
+        norm = txt.lower()
+        item.content_layer = ContentLayer.BODY
+        if is_pdf and header_norm_counts.get(norm, 0) == 1:
+            # Unique header on this page indicates a distinct document/section context;
+            # level=1 resets any stale heading stack carried over from page P-1.
+            _promote_to_section_header(document, item, txt, level=1)
+        else:
+            # Running header repeated on multiple pages: emit as body text on first page only.
+            if norm not in seen_running_headers:
+                seen_running_headers.add(norm)
+                item.label = DocItemLabel.TEXT
+            else:
+                item.content_layer = ContentLayer.FURNITURE
+
+    # 3. Hoist meaningful descendants out of PictureItem containers into the parent container.
+    def _collect_picture_leaves(pic_item) -> list[object]:
+        leaves: list[object] = []
+        for child_ref in list(getattr(pic_item, "children", None) or ()):
+            try:
+                child = child_ref.resolve(document)
+            except Exception:
+                continue
+            if isinstance(child, PictureItem):
+                leaves.extend(_collect_picture_leaves(child))
+            elif isinstance(child, TableItem):
+                leaves.append(child)
+            elif isinstance(child, TextItem):
+                lbl = getattr(child, "label", None)
+                if lbl == DocItemLabel.PAGE_FOOTER:
+                    continue
+                if lbl == DocItemLabel.PAGE_HEADER and not _is_substantive_page_header(child.text):
+                    continue
+                txt = " ".join((getattr(child, "text", None) or "").split()).strip()
+                if txt:
+                    leaves.append(child)
+            elif getattr(child, "children", None):
+                leaves.extend(_collect_picture_leaves(child))
+        return leaves
+
+    def _hoist_picture_items(container) -> None:
+        children = list(getattr(container, "children", None) or ())
+        if not children:
+            return
+        new_children: list[RefItem] = []
+        changed = False
+        for ref in children:
+            try:
+                child = ref.resolve(document)
+            except Exception:
+                new_children.append(ref)
+                continue
+            if isinstance(child, PictureItem):
+                leaves = _collect_picture_leaves(child)
+                if not leaves:
+                    new_children.append(ref)
+                    continue
+                changed = True
+                # Coalesce consecutive short plain TEXT tokens from the same picture/page
+                # so word-tokenized OCR diagrams become clean readable sentences.
+                text_buf: list[object] = []
+
+                def _flush_text_buf():
+                    if not text_buf:
+                        return
+                    merged = " ".join(
+                        " ".join((getattr(t, "text", None) or "").split()) for t in text_buf
+                    ).strip()
+                    alnum = len(_ALNUM_RE.findall(merged))
+                    if alnum >= 4:
+                        primary = text_buf[0]
+                        primary.text = merged
+                        primary.content_layer = ContentLayer.BODY
+                        primary.label = DocItemLabel.TEXT
+                        primary.parent = container.get_ref()
+                        new_children.append(primary.get_ref())
+                    text_buf.clear()
+
+                for leaf in leaves:
+                    lbl = getattr(leaf, "label", None)
+                    if isinstance(leaf, TextItem) and lbl == DocItemLabel.TEXT:
+                        if text_buf and _item_page_no(leaf) != _item_page_no(text_buf[-1]):
+                            _flush_text_buf()
+                        text_buf.append(leaf)
+                    else:
+                        _flush_text_buf()
+                        if isinstance(leaf, TextItem):
+                            leaf.content_layer = ContentLayer.BODY
+                            if lbl == DocItemLabel.CAPTION and len(_ALNUM_RE.findall(leaf.text)) >= 8:
+                                leaf = _promote_to_section_header(document, leaf, leaf.text.strip(), level=2)
+                        leaf.parent = container.get_ref()
+                        new_children.append(leaf.get_ref())
+                _flush_text_buf()
+                child.children = []
+                # Keep the empty PictureItem ref out so it doesn't inject `<!-- image -->`.
+            else:
+                if getattr(child, "children", None) and not isinstance(child, TableItem):
+                    _hoist_picture_items(child)
+                new_children.append(ref)
+        if changed:
+            container.children = new_children
+
+    _hoist_picture_items(document.body)
+
+    # 4. On multi-page PDFs, make the first heading on each page a level-1 root (resetting
+    #    stale headings from page P-1) and nest subsequent headings on the same page at level 2
+    #    so page-level document titles (e.g. company/decree headers) stay attached to tables.
+    if is_pdf and getattr(document.body, "children", None):
+        root_heading_seen_on_page: set[int] = set()
+        for ref in list(document.body.children):
+            try:
+                child = ref.resolve(document)
+            except Exception:
+                continue
+            cur_page = _item_page_no(child)
+            if cur_page is None:
+                continue
+            lbl = getattr(child, "label", None)
+            if lbl == DocItemLabel.SECTION_HEADER and hasattr(child, "level"):
+                if cur_page not in root_heading_seen_on_page:
+                    child.level = 1
+                    root_heading_seen_on_page.add(cur_page)
+                elif child.level <= 1:
+                    child.level = 2
+
+    return document
+
+
 def _chunk_document(
     document, chunker, tenant_id: str, version_id: str, is_pdf: bool, offset: int, *, filename: str | None = None,
 ) -> list[Chunk]:
     chunks: list[Chunk] = []
     title = PurePath(filename).name if filename else None
+    _prepare_docling_document(document, is_pdf=is_pdf)
     with operation("docling_chunk"):
         for chunk in chunker.chunk(dl_doc=document):
             if not (text := _normalize_chunk_text(chunker.contextualize(chunk=chunk))):
@@ -356,7 +589,7 @@ def docling_converter(ocr_enabled: bool, table_mode: str = "fast"):
             pipeline_options=PdfPipelineOptions(
                 accelerator_options=AcceleratorOptions(device=AcceleratorDevice.CPU),
                 do_ocr=ocr_enabled,
-                ocr_options=TesseractCliOcrOptions(lang=["vie", "eng"]),
+                ocr_options=TesseractCliOcrOptions(lang=["vie", "eng"], force_full_page_ocr=True),
                 table_structure_options=TableStructureOptions(mode=resolved_table_mode),
                 ocr_batch_size=1,
                 layout_batch_size=1,
