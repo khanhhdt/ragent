@@ -217,6 +217,93 @@ class CatalogItem(BaseModel):
 
 TicketCategory = Literal["network", "hardware", "software", "access", "other"]
 TicketPriority = Literal["low", "medium", "high", "urgent"]
+ExpenseCategory = Literal["travel", "meal", "client_entertainment", "office_supplies", "software", "other"]
+LeaveType = Literal["annual", "sick", "business_trip", "unpaid", "personal"]
+AccessLevel = Literal["read", "write", "admin"]
+RiskLevel = Literal["low", "medium", "high"]
+CurrencyCode = Literal["VND", "USD"]
+
+
+class ExpenseSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    category: ExpenseCategory = "other"
+    amount: int = Field(ge=1, le=500_000_000)
+    currency: CurrencyCode = "VND"
+    expense_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    merchant: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=500)
+    has_receipt: bool = True
+
+
+class ExpenseProposal(ExpenseSpec):
+    pass
+
+
+class LeaveBalance(BaseModel):
+    annual_remaining_days: int = Field(ge=0)
+    sick_remaining_days: int = Field(ge=0)
+
+
+class LeaveSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    leave_type: LeaveType = "annual"
+    start_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    days: int = Field(ge=1, le=30)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class LeaveProposal(LeaveSpec):
+    remaining_balance_days: int = Field(ge=0)
+
+
+class AccessSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resource: str = Field(min_length=2, max_length=120)
+    access_level: AccessLevel = "read"
+    duration_days: int = Field(default=7, ge=1, le=90)
+    justification: str = Field(min_length=1, max_length=500)
+
+
+class AccessProposal(AccessSpec):
+    risk_level: RiskLevel = "low"
+
+
+class DocumentPublishProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    document_id: str = Field(min_length=1, max_length=64)
+    document_title: str = Field(min_length=1, max_length=255)
+    target_departments: list[Department] = Field(min_length=1, max_length=50)
+    category: Category | None = None
+    summary: str = Field(min_length=1, max_length=500)
+
+
+class OnboardingSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    employee_name: str = Field(min_length=2, max_length=120)
+    role_title: str = Field(min_length=2, max_length=120)
+    department: Department
+    start_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    equipment_bundle: list[str] = Field(default_factory=list, max_length=10)
+    systems: list[str] = Field(default_factory=list, max_length=10)
+
+
+class OnboardingProposal(OnboardingSpec):
+    pass
+
+
+class VendorContractSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    vendor_name: str = Field(min_length=2, max_length=120)
+    service_scope: str = Field(min_length=2, max_length=300)
+    contract_value: int = Field(ge=1, le=50_000_000_000)
+    currency: CurrencyCode = "VND"
+    duration_months: int = Field(default=12, ge=1, le=60)
+    has_nda: bool = False
+
+
+class VendorContractProposal(VendorContractSpec):
+    pass
 
 
 class EvaluationRequest(BaseModel):

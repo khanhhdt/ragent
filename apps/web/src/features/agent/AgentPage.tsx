@@ -1,7 +1,22 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { ArrowRight, Package, RefreshCw, ShoppingCart, Sparkles, Ticket, Workflow } from "lucide-react";
+import {
+  ArrowRight,
+  CalendarDays,
+  FileCheck2,
+  FileSignature,
+  FileText,
+  KeyRound,
+  Package,
+  RefreshCw,
+  ShoppingCart,
+  Sparkles,
+  Ticket,
+  UserPlus,
+  Wallet,
+  Workflow,
+} from "lucide-react";
 import { api, json } from "@/lib/api";
-import type { CatalogItem, Profile, Run, WorkflowOption, WorkflowRouteSuggestion } from "@/lib/types";
+import type { CatalogItem, DocumentRow, Profile, Run, WorkflowOption, WorkflowRouteSuggestion } from "@/lib/types";
 import { cn, errorMessage, formatCurrency } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,9 +43,44 @@ const BASE_STATUS_TABS = [
 
 type StatusTabId = (typeof BASE_STATUS_TABS)[number]["id"] | "reconciliation";
 
+const WORKFLOW_ICONS: Record<string, typeof Workflow> = {
+  purchase: ShoppingCart,
+  "it-ticket": Ticket,
+  "expense-claim": Wallet,
+  "leave-request": CalendarDays,
+  "access-request": KeyRound,
+  "document-publish": FileCheck2,
+  onboarding: UserPlus,
+  "vendor-contract": FileSignature,
+};
+
+const QUICK_PROMPTS: Record<string, string[]> = {
+  "expense-claim": [
+    "Hoàn ứng 1,2 triệu tiếp khách tại nhà hàng ABC ngày 12/12",
+    "Thanh toán 6,5 triệu vé máy bay công tác Đà Nẵng (không có hóa đơn)",
+  ],
+  "leave-request": [
+    "Xin nghỉ phép năm từ 20/12 đến 22/12 để về quê",
+    "Xin nghỉ phép năm 6 ngày từ 05/01 để du lịch cùng gia đình",
+  ],
+  "access-request": [
+    "Xin quyền đọc database staging trong 7 ngày để kiểm thử",
+    "Xin quyền admin AWS Production trong 14 ngày để xử lý sự cố",
+  ],
+  onboarding: [
+    "Onboarding Nguyễn Văn A, vị trí Backend Engineer, phòng ops, nhận việc 01/01",
+    "Onboarding Trần Thị B, vị trí Kế toán tổng hợp, phòng finance, nhận việc 15/01",
+  ],
+  "vendor-contract": [
+    "Duyệt hợp đồng nhà cung cấp CloudVN dịch vụ giám sát giá trị 30 triệu trong 12 tháng, đã có NDA",
+    "Duyệt hợp đồng nhà cung cấp FPT Cloud dịch vụ hạ tầng giá trị 80 triệu trong 24 tháng, chưa có NDA",
+  ],
+};
+
 export function AgentPage({ profile }: { profile?: Profile }) {
   const [workflows, setWorkflows] = useState<WorkflowOption[]>([]);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
+  const [readyDocs, setReadyDocs] = useState<DocumentRow[]>([]);
   const [selected, setSelected] = useState("");
   const [request, setRequest] = useState("");
   const [routeHint, setRouteHint] = useState<WorkflowRouteSuggestion | null>(null);
@@ -82,11 +132,16 @@ export function AgentPage({ profile }: { profile?: Profile }) {
     void api<CatalogItem[]>("/v1/agent/catalog")
       .then((items) => setCatalog(items))
       .catch(() => setCatalog([]));
+    if (profile?.features.rag) {
+      void api<DocumentRow[]>("/v1/documents?status=ready&limit=10")
+        .then((items) => setReadyDocs(items.filter((doc) => doc.can_manage && !doc.source_id)))
+        .catch(() => setReadyDocs([]));
+    }
     void loadRuns().catch((e) => {
       setError(errorMessage(e));
       setLoadingRuns(false);
     });
-  }, [loadRuns]);
+  }, [loadRuns, profile?.features.rag]);
 
   const hasActiveRun = useMemo(
     () => runs.some((item) => ACTIVE_RUN_STATUSES.has(item.status)),
@@ -207,6 +262,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
   }
 
   const activeWorkflow = workflows.find((wf) => wf.id === selected);
+  const samplePrompts = QUICK_PROMPTS[selected] || [];
 
   const filteredRuns = useMemo(() => {
     if (statusTab === "reconciliation") return reconciliationRuns;
@@ -232,11 +288,11 @@ export function AgentPage({ profile }: { profile?: Profile }) {
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Chọn quy trình nghiệp vụ
+              Chọn quy trình nghiệp vụ ({workflows.length})
             </span>
-            <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
               {workflows.map((wf) => {
-                const Icon = wf.id === "purchase" ? ShoppingCart : Ticket;
+                const Icon = WORKFLOW_ICONS[wf.id] || Workflow;
                 const active = selected === wf.id;
                 return (
                   <button
@@ -247,7 +303,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                       setRouteHint(null);
                     }}
                     className={cn(
-                      "flex cursor-pointer items-center gap-3 rounded-xl border p-3.5 text-left transition-colors",
+                      "flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-left transition-colors",
                       active
                         ? "border-primary bg-accent/60"
                         : "border-border bg-card hover:border-primary/40 hover:bg-muted/40",
@@ -255,19 +311,16 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                   >
                     <span
                       className={cn(
-                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
+                        "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
                         active ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
                       )}
                     >
                       <Icon className="h-4 w-4" />
                     </span>
                     <div className="min-w-0">
-                      <strong className="block text-sm font-semibold">{wf.title}</strong>
-                      <span className="block text-xs text-muted-foreground">
-                        {wf.description ||
-                          (wf.id === "purchase"
-                            ? "Kiểm tồn kho, tạo đề xuất & chờ quản lý duyệt"
-                            : "Tham chiếu tài liệu IT nội bộ & mở ticket có duyệt")}
+                      <strong className="block truncate text-sm font-semibold">{wf.title}</strong>
+                      <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
+                        {wf.description || wf.id}
                       </span>
                     </div>
                   </button>
@@ -301,6 +354,48 @@ export function AgentPage({ profile }: { profile?: Profile }) {
             </div>
           )}
 
+          {selected === "document-publish" && readyDocs.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <FileText className="h-3.5 w-3.5" />
+                Tài liệu của bạn đang sẵn sàng (bấm để chọn nhanh)
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {readyDocs.slice(0, 6).map((doc) => (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    onClick={() => setRequest(`Ban hành tài liệu ${doc.title} cho phòng ${profile?.department || "ops"}`)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-muted/35 px-2.5 py-1.5 text-xs transition-colors hover:border-primary/40 hover:bg-muted/70"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-primary" />
+                    <span className="max-w-[220px] truncate font-medium text-foreground">{doc.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {samplePrompts.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Mẫu yêu cầu nhanh
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {samplePrompts.map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => setRequest(sample)}
+                    className="cursor-pointer rounded-lg border border-border bg-muted/35 px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:border-primary/40 hover:bg-muted/70"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label
               htmlFor="agent-request-input"
@@ -317,12 +412,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                   setRequest(e.target.value);
                   setRouteHint(null);
                 }}
-                placeholder={
-                  activeWorkflow?.placeholder ||
-                  (selected === "purchase"
-                    ? "Ví dụ: Mua 2 máy LAP-100"
-                    : "Ví dụ: Máy tính không kết nối được VPN")
-                }
+                placeholder={activeWorkflow?.placeholder || "Nhập yêu cầu nghiệp vụ của bạn…"}
                 className="h-10 flex-1"
               />
               {workflows.length > 1 && (

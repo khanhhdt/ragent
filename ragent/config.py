@@ -70,7 +70,16 @@ class Settings(BaseSettings):
     llm_output_usd_per_million: float = Field(0, ge=0)
     sandbox_url: str = "http://localhost:8001"
     sandbox_token: SecretStr = SecretStr("local-sandbox-token")
-    enabled_workflows: list[str] = Field(default_factory=lambda: ["purchase", "it-ticket"])
+    enabled_workflows: list[str] = Field(default_factory=lambda: [
+        "purchase",
+        "it-ticket",
+        "expense-claim",
+        "leave-request",
+        "access-request",
+        "document-publish",
+        "onboarding",
+        "vendor-contract",
+    ])
     worker_kinds: list[str] = Field(default_factory=list)
     approval_ttl_seconds: int = Field(86_400, gt=0)
     agent_auto_approve_max_cents: int = Field(0, ge=0)

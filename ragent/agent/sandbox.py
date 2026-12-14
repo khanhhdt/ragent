@@ -9,7 +9,18 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from ragent.config import Settings
-from ragent.contracts import CatalogItem, Inventory, Proposal, TicketProposal
+from ragent.contracts import (
+    AccessProposal,
+    CatalogItem,
+    ExpenseProposal,
+    Inventory,
+    LeaveBalance,
+    LeaveProposal,
+    OnboardingProposal,
+    Proposal,
+    TicketProposal,
+    VendorContractProposal,
+)
 from ragent.db import sessions
 from ragent.models import SandboxOrder, new_id
 
@@ -24,6 +35,18 @@ CATALOG_NAMES = {
     "MON-200": 'Màn hình 27" 4K',
     "KEY-300": "Bàn phím cơ văn phòng",
 }
+
+RESOURCE_PATHS = {
+    "order": "orders",
+    "ticket": "tickets",
+    "expense": "expenses",
+    "leave": "leaves",
+    "access": "access-grants",
+    "onboarding": "onboardings",
+    "contract": "contracts",
+}
+
+DEFAULT_LEAVE_BALANCE = LeaveBalance(annual_remaining_days=12, sick_remaining_days=30)
 
 
 def payload_hash(payload: dict) -> str:
@@ -61,8 +84,29 @@ class SandboxClient:
     def ticket(self, tenant_id: str, key: str, proposal: TicketProposal) -> dict:
         return self.execute(f"/tickets/{tenant_id}/{key}", proposal.model_dump())
 
+    def expense(self, tenant_id: str, key: str, proposal: ExpenseProposal) -> dict:
+        return self.execute(f"/expenses/{tenant_id}/{key}", proposal.model_dump())
+
+    def leave_balance(self, member_id: str) -> LeaveBalance:
+        response = self.http.get(f"/leave-balance/{member_id}")
+        if response.status_code == 404:
+            return DEFAULT_LEAVE_BALANCE
+        return LeaveBalance.model_validate(response.raise_for_status().json())
+
+    def leave(self, tenant_id: str, key: str, proposal: LeaveProposal) -> dict:
+        return self.execute(f"/leaves/{tenant_id}/{key}", proposal.model_dump())
+
+    def access_grant(self, tenant_id: str, key: str, proposal: AccessProposal) -> dict:
+        return self.execute(f"/access-grants/{tenant_id}/{key}", proposal.model_dump())
+
+    def onboarding(self, tenant_id: str, key: str, proposal: OnboardingProposal) -> dict:
+        return self.execute(f"/onboardings/{tenant_id}/{key}", proposal.model_dump())
+
+    def vendor_contract(self, tenant_id: str, key: str, proposal: VendorContractProposal) -> dict:
+        return self.execute(f"/contracts/{tenant_id}/{key}", proposal.model_dump())
+
     def lookup_receipt(self, kind: str, tenant_id: str, key: str, expected_hash: str) -> dict | None:
-        prefix = "orders" if kind == "order" else f"{kind}s"
+        prefix = RESOURCE_PATHS.get(kind, f"{kind}s")
         response = self.http.get(f"/{prefix}/{tenant_id}/{key}")
         if response.status_code == 404:
             return None
@@ -131,14 +175,22 @@ def create_app(settings: Settings | None = None, session_factory=None):
             raise HTTPException(404, "Unknown SKU")
         return INVENTORY[sku]
 
-    def get_receipt(tenant_id: UUID, execution_key: UUID, kind: str):
+    def get_receipt(tenant_id: UUID, execution_key: UUID, kind: str, receipt_field: str | None = None):
+        field = receipt_field or f"{kind}_id"
         with session_factory() as db:
             order = db.get(SandboxOrder, (str(tenant_id), str(execution_key)))
             if not order or order.kind != kind:
                 raise HTTPException(404, "Receipt not found")
-            return {f"{kind}_id": order.order_id, "payload_hash": order.payload_hash}
+            return {field: order.order_id, "payload_hash": order.payload_hash}
 
-    def create_receipt(tenant_id: UUID, execution_key: UUID, kind: str, payload: dict):
+    def create_receipt(
+        tenant_id: UUID,
+        execution_key: UUID,
+        kind: str,
+        payload: dict,
+        receipt_field: str | None = None,
+    ):
+        field = receipt_field or f"{kind}_id"
         key = (str(tenant_id), str(execution_key))
         checksum = payload_hash(payload)
         with session_factory.begin() as db:
@@ -149,7 +201,7 @@ def create_app(settings: Settings | None = None, session_factory=None):
             order = db.get(SandboxOrder, key)
             if order.payload_hash != checksum or order.kind != kind:
                 raise HTTPException(409, "Idempotency key is already bound to a different proposal")
-            return {f"{kind}_id": order.order_id, "payload_hash": order.payload_hash}
+            return {field: order.order_id, "payload_hash": order.payload_hash}
 
     @app.get("/orders/{tenant_id}/{execution_key}")
     def get_order(tenant_id: UUID, execution_key: UUID):
@@ -172,5 +224,52 @@ def create_app(settings: Settings | None = None, session_factory=None):
     @app.put("/tickets/{tenant_id}/{execution_key}")
     def create_ticket(tenant_id: UUID, execution_key: UUID, proposal: TicketProposal):
         return create_receipt(tenant_id, execution_key, "ticket", proposal.model_dump())
+
+    @app.get("/expenses/{tenant_id}/{execution_key}")
+    def get_expense(tenant_id: UUID, execution_key: UUID):
+        return get_receipt(tenant_id, execution_key, "expense")
+
+    @app.put("/expenses/{tenant_id}/{execution_key}")
+    def create_expense(tenant_id: UUID, execution_key: UUID, proposal: ExpenseProposal):
+        return create_receipt(tenant_id, execution_key, "expense", proposal.model_dump())
+
+    @app.get("/leave-balance/{member_id}", response_model=LeaveBalance)
+    def get_leave_balance(member_id: str):
+        _ = member_id
+        return DEFAULT_LEAVE_BALANCE
+
+    @app.get("/leaves/{tenant_id}/{execution_key}")
+    def get_leave(tenant_id: UUID, execution_key: UUID):
+        return get_receipt(tenant_id, execution_key, "leave")
+
+    @app.put("/leaves/{tenant_id}/{execution_key}")
+    def create_leave(tenant_id: UUID, execution_key: UUID, proposal: LeaveProposal):
+        if proposal.leave_type == "annual" and proposal.days > proposal.remaining_balance_days:
+            raise HTTPException(409, "Requested annual leave exceeds remaining balance")
+        return create_receipt(tenant_id, execution_key, "leave", proposal.model_dump())
+
+    @app.get("/access-grants/{tenant_id}/{execution_key}")
+    def get_access_grant(tenant_id: UUID, execution_key: UUID):
+        return get_receipt(tenant_id, execution_key, "access", receipt_field="grant_id")
+
+    @app.put("/access-grants/{tenant_id}/{execution_key}")
+    def create_access_grant(tenant_id: UUID, execution_key: UUID, proposal: AccessProposal):
+        return create_receipt(tenant_id, execution_key, "access", proposal.model_dump(), receipt_field="grant_id")
+
+    @app.get("/onboardings/{tenant_id}/{execution_key}")
+    def get_onboarding(tenant_id: UUID, execution_key: UUID):
+        return get_receipt(tenant_id, execution_key, "onboarding")
+
+    @app.put("/onboardings/{tenant_id}/{execution_key}")
+    def create_onboarding(tenant_id: UUID, execution_key: UUID, proposal: OnboardingProposal):
+        return create_receipt(tenant_id, execution_key, "onboarding", proposal.model_dump())
+
+    @app.get("/contracts/{tenant_id}/{execution_key}")
+    def get_vendor_contract(tenant_id: UUID, execution_key: UUID):
+        return get_receipt(tenant_id, execution_key, "contract")
+
+    @app.put("/contracts/{tenant_id}/{execution_key}")
+    def create_vendor_contract(tenant_id: UUID, execution_key: UUID, proposal: VendorContractProposal):
+        return create_receipt(tenant_id, execution_key, "contract", proposal.model_dump())
 
     return app

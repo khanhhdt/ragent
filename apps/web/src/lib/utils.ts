@@ -29,6 +29,14 @@ export const statusLabels: Record<string, string> = {
 export const agentErrorLabels: Record<string, string> = {
   invalid_purchase: "Không xác định được mã sản phẩm (SKU) hoặc số lượng hợp lệ (1–100).",
   insufficient_inventory: "Số lượng yêu cầu vượt quá tồn kho hiện tại.",
+  invalid_expense: "Chưa xác định được số tiền hoàn ứng / thanh toán hợp lệ.",
+  invalid_leave: "Chưa xác định được ngày nghỉ hoặc số ngày nghỉ hợp lệ (1–30 ngày).",
+  insufficient_leave_balance: "Số ngày nghỉ phép năm yêu cầu vượt quá quỹ phép còn lại.",
+  invalid_access: "Chưa xác định được hệ thống hoặc tài nguyên cần cấp quyền.",
+  document_not_found: "Không tìm thấy tài liệu ở trạng thái Sẵn sàng để trình duyệt ban hành.",
+  workflow_requires_rag: "Quy trình này yêu cầu bật mô-đun RAG / Thư viện tài liệu.",
+  invalid_onboarding: "Chưa xác định được họ tên nhân sự mới cần onboarding.",
+  invalid_vendor_contract: "Chưa xác định được tên nhà cung cấp hoặc giá trị hợp đồng.",
   approval_invalid: "Phê duyệt không còn hợp lệ hoặc quyền duyệt đã thay đổi.",
   tenant_provider_policy: "Chính sách bảo mật của tổ chức không cho phép gọi LLM bên ngoài.",
   workflow_unavailable: "Quy trình này hiện đã bị tắt hoặc không khả dụng.",
@@ -44,17 +52,30 @@ export const auditActionLabels: Record<string, string> = {
   approval_requested: "Gửi đề xuất chờ duyệt",
   approval_auto_approved: "Tự động duyệt theo chính sách",
   approval_expired: "Hết hạn phê duyệt",
-  decision_approve: "Quản lý đã phê duyệt",
-  decision_reject: "Quản lý đã từ chối",
+  decision_approve: "Người duyệt đã phê duyệt",
+  decision_reject: "Người duyệt đã từ chối",
   workflow_rejected: "Hoàn tất ghi nhận từ chối",
   workflow_cancelled: "Người yêu cầu đã hủy",
   order_created: "Đã tạo đơn hàng trên hệ thống đích",
   ticket_created: "Đã tạo ticket IT trên hệ thống đích",
+  expense_created: "Đã ghi nhận phiếu thanh toán chi phí",
+  leave_created: "Đã ghi nhận đơn nghỉ phép trên HRM",
+  access_created: "Đã cấp quyền truy cập có thời hạn (JIT)",
+  publish_created: "Đã công bố tài liệu & cập nhật quyền ACL phòng ban",
+  onboarding_created: "Đã khởi tạo gói onboarding nhân sự mới",
+  contract_created: "Đã lưu hồ sơ nhà cung cấp / hợp đồng",
   needs_reconciliation: "Chuyển sang trạng thái cần đối soát",
   reconciled_succeeded: "Đối soát thành công (đã có biên nhận)",
   reconciled_not_found: "Đối soát xong: không tồn tại trên hệ thống đích",
   invalid_purchase: "Dữ liệu mua hàng không hợp lệ",
   insufficient_inventory: "Không đủ hàng trong kho",
+  invalid_expense: "Dữ liệu chi phí không hợp lệ",
+  invalid_leave: "Dữ liệu nghỉ phép không hợp lệ",
+  insufficient_leave_balance: "Không đủ quỹ ngày phép năm",
+  invalid_access: "Dữ liệu xin quyền không hợp lệ",
+  document_not_found: "Không tìm thấy tài liệu để ban hành",
+  invalid_onboarding: "Dữ liệu onboarding không hợp lệ",
+  invalid_vendor_contract: "Dữ liệu hợp đồng / nhà cung cấp không hợp lệ",
   approval_invalid: "Phê duyệt không hợp lệ",
   tenant_provider_policy: "Bị chặn bởi chính sách mô hình",
   requester_access_revoked: "Quyền người yêu cầu bị thu hồi",
@@ -77,16 +98,58 @@ export const ticketPriorityLabels: Record<string, string> = {
   urgent: "Khẩn cấp",
 };
 
+export const expenseCategoryLabels: Record<string, string> = {
+  travel: "Công tác / Di chuyển",
+  meal: "Ăn uống",
+  client_entertainment: "Tiếp khách / Đối tác",
+  office_supplies: "Văn phòng phẩm",
+  software: "Phần mềm / SaaS",
+  other: "Chi phí khác",
+};
+
+export const leaveTypeLabels: Record<string, string> = {
+  annual: "Phép năm",
+  sick: "Nghỉ ốm",
+  business_trip: "Đi công tác",
+  unpaid: "Nghỉ không lương",
+  personal: "Việc riêng",
+};
+
+export const accessLevelLabels: Record<string, string> = {
+  read: "Chỉ đọc (Read)",
+  write: "Đọc & Ghi (Write)",
+  admin: "Quản trị (Admin)",
+};
+
+export const riskLevelLabels: Record<string, string> = {
+  low: "Thấp",
+  medium: "Trung bình",
+  high: "Cao",
+};
+
 export const policyReasonLabels: Record<string, string> = {
-  standard_approval: "Yêu cầu quản lý phê duyệt",
+  standard_approval: "Yêu cầu quản lý phòng phê duyệt",
   auto_approved_within_limit: "Tự động duyệt (trong hạn mức)",
   escalated_high_value: "Chuyển cấp Quản trị viên duyệt (giá trị cao)",
+  escalated_missing_receipt: "Chuyển cấp Quản trị viên duyệt (thiếu hóa đơn)",
+  escalated_extended_leave: "Chuyển cấp Quản trị viên / HR duyệt (nghỉ ≥ 5 ngày)",
+  escalated_high_risk_access: "Chuyển cấp Quản trị viên duyệt (quyền rủi ro cao / > 30 ngày)",
+  escalated_cross_department: "Chuyển cấp Quản trị viên duyệt (phạm vi liên phòng ban)",
+  escalated_missing_nda: "Chuyển cấp Quản trị viên / Pháp chế duyệt (chưa có NDA)",
+  escalated_high_value_contract: "Chuyển cấp Quản trị viên duyệt (hợp đồng giá trị lớn / dài hạn)",
 };
 
 export function formatAgentError(code?: string, detail?: string): string {
   if (detail) return detail;
   if (!code) return "Có lỗi xảy ra trong quá trình xử lý.";
   return agentErrorLabels[code] || code;
+}
+
+export function formatMoney(amount: number, currency: string): string {
+  if (currency === "VND") {
+    return new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(amount);
+  }
+  return new Intl.NumberFormat("vi-VN", { style: "currency", currency }).format(amount);
 }
 
 export const mediaTypeLabels: Record<string, string> = {

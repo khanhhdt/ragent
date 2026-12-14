@@ -14,7 +14,7 @@ from ragent.agent.workflows import (
     evaluate_policy,
     may_review,
 )
-from ragent.models import AgentRun, Approval, AuditEvent, Member, ToolExecution, utc_time, utcnow
+from ragent.models import AgentRun, Approval, AuditEvent, Document, DocumentGrant, Member, ToolExecution, utc_time, utcnow
 from ragent.observability import AGENT_RUNS, operation
 
 
@@ -122,7 +122,7 @@ def _build_and_invoke_graph(
                 return ("error", "approval_invalid")
 
             if is_auto:
-                policy = evaluate_policy(definition, services.settings, proposal_dict)
+                policy = evaluate_policy(definition, services.settings, proposal_dict, requester)
                 if policy.require_approval:
                     return ("error", "approval_invalid")
                 expected_approval_hash = expected_hash
@@ -350,7 +350,24 @@ def reconcile_run(db, run: AgentRun, services, actor_id: str) -> AgentRun:
         raise TerminalWorkflowError("Cannot reconcile run without proposal hash", code="missing_proposal_hash")
 
     with operation(f"reconcile_{tool.key}"):
-        receipt = services.sandbox.lookup_receipt(tool.key, run.tenant_id, run.id, expected_hash)
+        if tool.key == "publish" and isinstance(run.proposal, dict):
+            doc_id = run.proposal.get("document_id")
+            targets = set(run.proposal.get("target_departments") or [])
+            doc = db.scalar(select(Document).where(
+                Document.id == doc_id,
+                Document.tenant_id == run.tenant_id,
+                Document.deleted.is_(False),
+            ))
+            existing_depts = set(db.scalars(select(DocumentGrant.grantee).where(
+                DocumentGrant.document_id == doc_id,
+                DocumentGrant.kind == "department",
+            ))) if doc else set()
+            if doc and targets and targets.issubset(existing_depts):
+                receipt = {tool.receipt_field: f"pub-{str(doc_id)[:8]}-{run.id[:8]}"}
+            else:
+                receipt = None
+        else:
+            receipt = services.sandbox.lookup_receipt(tool.key, run.tenant_id, run.id, expected_hash)
 
     now = utcnow()
     if receipt and receipt.get(tool.receipt_field):

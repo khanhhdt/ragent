@@ -16,11 +16,16 @@ import {
 import { openSource } from "@/lib/api";
 import type { Run } from "@/lib/types";
 import {
+  accessLevelLabels,
   auditActionLabels,
   errorMessage,
+  expenseCategoryLabels,
   formatAgentError,
   formatCurrency,
+  formatMoney,
+  leaveTypeLabels,
   policyReasonLabels,
+  riskLevelLabels,
   ticketCategoryLabels,
   ticketPriorityLabels,
 } from "@/lib/utils";
@@ -36,6 +41,17 @@ const priorityVariants: Record<string, "secondary" | "info" | "warning" | "destr
   high: "warning",
   urgent: "destructive",
 };
+
+const RECEIPT_FIELDS: { key: keyof NonNullable<Run["result"]>; label: string }[] = [
+  { key: "order_id", label: "Mã đơn hàng" },
+  { key: "ticket_id", label: "Mã ticket IT" },
+  { key: "expense_id", label: "Mã phiếu hoàn ứng" },
+  { key: "leave_id", label: "Mã đơn nghỉ phép" },
+  { key: "grant_id", label: "Mã cấp quyền JIT" },
+  { key: "publish_id", label: "Mã công bố tài liệu" },
+  { key: "onboarding_id", label: "Mã gói onboarding" },
+  { key: "contract_id", label: "Mã hồ sơ hợp đồng" },
+];
 
 export function RunDetailsCard({
   run,
@@ -62,6 +78,7 @@ export function RunDetailsCard({
 
   const showCancel = canCancel && onCancel && (run.status === "queued" || run.status === "pending_approval");
   const showReconcile = canReconcile && onReconcile && run.status === "needs_reconciliation";
+  const receipts = RECEIPT_FIELDS.filter(({ key }) => Boolean(run.result?.[key]));
   const hasErrorResult = Boolean(run.result?.code || run.result?.error || run.result?.detail);
 
   return (
@@ -84,6 +101,11 @@ export function RunDetailsCard({
             {analysis?.priority && (
               <Badge variant={priorityVariants[analysis.priority] || "secondary"}>
                 Ưu tiên: {ticketPriorityLabels[analysis.priority] || analysis.priority}
+              </Badge>
+            )}
+            {analysis?.risk_level && (
+              <Badge variant={priorityVariants[analysis.risk_level] || "secondary"}>
+                Rủi ro: {riskLevelLabels[analysis.risk_level] || analysis.risk_level}
               </Badge>
             )}
           </div>
@@ -128,6 +150,7 @@ export function RunDetailsCard({
       </div>
 
       <div className="space-y-4 p-5">
+        {/* 1. Purchase proposal */}
         {proposal && "sku" in proposal && (
           <dl className="grid gap-3 rounded-lg border border-border bg-muted/35 p-3.5 sm:grid-cols-2 lg:grid-cols-4">
             <div>
@@ -163,7 +186,194 @@ export function RunDetailsCard({
           </dl>
         )}
 
-        {proposal && "summary" in proposal && (
+        {/* 2. Expense claim proposal */}
+        {proposal && "merchant" in proposal && (
+          <dl className="grid gap-3 rounded-lg border border-border bg-muted/35 p-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className="text-xs text-muted-foreground">Số tiền đề nghị</dt>
+              <dd className="mt-0.5 text-sm font-semibold text-primary">
+                {formatMoney(proposal.amount, proposal.currency)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Hạng mục</dt>
+              <dd className="mt-0.5 text-sm font-semibold">
+                {expenseCategoryLabels[proposal.category] || proposal.category}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Ngày chi / Đơn vị</dt>
+              <dd className="mt-0.5 text-sm font-semibold">
+                {proposal.expense_date} · {proposal.merchant}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Hóa đơn / Chứng từ</dt>
+              <dd className="mt-0.5 text-sm font-semibold">
+                <Badge variant={proposal.has_receipt ? "success" : "warning"}>
+                  {proposal.has_receipt ? "Có hóa đơn" : "Thiếu hóa đơn"}
+                </Badge>
+              </dd>
+            </div>
+          </dl>
+        )}
+
+        {/* 3. Leave request proposal */}
+        {proposal && "leave_type" in proposal && (
+          <dl className="grid gap-3 rounded-lg border border-border bg-muted/35 p-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className="text-xs text-muted-foreground">Loại nghỉ</dt>
+              <dd className="mt-0.5 text-sm font-semibold">
+                {leaveTypeLabels[proposal.leave_type] || proposal.leave_type}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Thời gian</dt>
+              <dd className="mt-0.5 text-sm font-semibold">
+                {proposal.start_date} → {proposal.end_date}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Số ngày xin nghỉ</dt>
+              <dd className="mt-0.5 text-sm font-semibold text-primary">{proposal.days} ngày</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Quỹ phép còn lại</dt>
+              <dd className="mt-0.5 text-sm font-semibold">{proposal.remaining_balance_days} ngày</dd>
+            </div>
+          </dl>
+        )}
+
+        {/* 4. Access request proposal */}
+        {proposal && "resource" in proposal && (
+          <dl className="grid gap-3 rounded-lg border border-border bg-muted/35 p-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className="text-xs text-muted-foreground">Hệ thống / Tài nguyên</dt>
+              <dd className="mt-0.5 text-sm font-semibold">{proposal.resource}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Mức quyền</dt>
+              <dd className="mt-0.5 text-sm font-semibold">
+                {accessLevelLabels[proposal.access_level] || proposal.access_level}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Thời hạn cấp (JIT)</dt>
+              <dd className="mt-0.5 text-sm font-semibold">{proposal.duration_days} ngày</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Đánh giá rủi ro</dt>
+              <dd className="mt-0.5">
+                <Badge variant={priorityVariants[proposal.risk_level] || "secondary"}>
+                  {riskLevelLabels[proposal.risk_level] || proposal.risk_level}
+                </Badge>
+              </dd>
+            </div>
+          </dl>
+        )}
+
+        {/* 5. Document publish proposal */}
+        {proposal && "document_title" in proposal && (
+          <dl className="grid gap-3 rounded-lg border border-border bg-muted/35 p-3.5 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <dt className="text-xs text-muted-foreground">Tài liệu trình ban hành</dt>
+              <dd className="mt-0.5 text-sm font-semibold">{proposal.document_title}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Phạm vi công bố (ACL phòng ban)</dt>
+              <dd className="mt-1 flex flex-wrap gap-1">
+                {proposal.target_departments.map((dept) => (
+                  <Badge key={dept} variant="default">
+                    {dept}
+                  </Badge>
+                ))}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Danh mục tài liệu</dt>
+              <dd className="mt-0.5 text-sm font-semibold">{proposal.category || "Chưa phân loại"}</dd>
+            </div>
+          </dl>
+        )}
+
+        {/* 6. Onboarding proposal */}
+        {proposal && "employee_name" in proposal && (
+          <div className="space-y-3 rounded-lg border border-border bg-muted/35 p-3.5">
+            <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <dt className="text-xs text-muted-foreground">Nhân sự mới</dt>
+                <dd className="mt-0.5 text-sm font-semibold">{proposal.employee_name}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">Vị trí</dt>
+                <dd className="mt-0.5 text-sm font-semibold">{proposal.role_title}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">Phòng ban</dt>
+                <dd className="mt-0.5 text-sm font-semibold">{proposal.department}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">Ngày nhận việc</dt>
+                <dd className="mt-0.5 text-sm font-semibold">{proposal.start_date}</dd>
+              </div>
+            </dl>
+            <div className="grid gap-2 border-t border-border pt-2.5 sm:grid-cols-2">
+              <div>
+                <span className="text-xs text-muted-foreground">Thiết bị cấp phát:</span>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {proposal.equipment_bundle.map((sku) => (
+                    <Badge key={sku} variant="outline" className="font-mono text-[11px]">
+                      {sku}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <span className="text-xs text-muted-foreground">Hệ thống cần tạo tài khoản:</span>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {proposal.systems.map((sys) => (
+                    <Badge key={sys} variant="secondary" className="text-[11px]">
+                      {sys}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 7. Vendor contract proposal */}
+        {proposal && "vendor_name" in proposal && (
+          <dl className="grid gap-3 rounded-lg border border-border bg-muted/35 p-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className="text-xs text-muted-foreground">Nhà cung cấp / Đối tác</dt>
+              <dd className="mt-0.5 text-sm font-semibold">{proposal.vendor_name}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Giá trị hợp đồng</dt>
+              <dd className="mt-0.5 text-sm font-semibold text-primary">
+                {formatMoney(proposal.contract_value, proposal.currency)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Thời hạn / Phạm vi</dt>
+              <dd className="mt-0.5 text-sm font-semibold">
+                {proposal.duration_months} tháng · {proposal.service_scope}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Thỏa thuận bảo mật (NDA)</dt>
+              <dd className="mt-0.5">
+                <Badge variant={proposal.has_nda ? "success" : "warning"}>
+                  {proposal.has_nda ? "Đã có NDA" : "Chưa có NDA"}
+                </Badge>
+              </dd>
+            </div>
+          </dl>
+        )}
+
+        {/* 8. IT Ticket proposal */}
+        {proposal && "summary" in proposal && !("document_title" in proposal) && (
           <div className="rounded-lg border border-border bg-muted/35 p-3.5">
             <p className="text-xs font-medium text-muted-foreground">Tóm tắt yêu cầu</p>
             <p className="mt-1 text-sm">{proposal.summary}</p>
@@ -177,10 +387,21 @@ export function RunDetailsCard({
               Chính sách duyệt: {policyReasonLabels[analysis.policy.reason] || analysis.policy.reason}
             </span>
             {analysis.policy.require_approval && (
-              <Badge variant="outline" className="text-[11px]">
+              <Badge variant={analysis.policy.approver_role === "admin" ? "warning" : "outline"} className="text-[11px]">
                 Cấp duyệt: {analysis.policy.approver_role}
               </Badge>
             )}
+          </div>
+        )}
+
+        {analysis?.warnings && analysis.warnings.length > 0 && (
+          <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+            {analysis.warnings.map((warning, idx) => (
+              <p key={idx} className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{warning}</span>
+              </p>
+            ))}
           </div>
         )}
 
@@ -224,7 +445,7 @@ export function RunDetailsCard({
         {analysis?.policy_references && analysis.policy_references.length > 0 && (
           <div className="space-y-2">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Chính sách mua sắm liên quan (RAG)
+              Tài liệu / Chính sách liên quan (RAG)
             </p>
             <div className="space-y-1.5">
               {analysis.policy_references.map((ref, idx) => (
@@ -298,25 +519,21 @@ export function RunDetailsCard({
           </div>
         )}
 
-        {(run.result?.order_id || run.result?.ticket_id) && (
+        {receipts.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs">
             <Receipt className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            {run.result.order_id && (
-              <span>
-                Mã đơn sandbox:{" "}
-                <code className="rounded bg-background px-1.5 py-0.5 font-mono">{run.result.order_id}</code>
+            {receipts.map(({ key, label }) => (
+              <span key={key}>
+                {label}:{" "}
+                <code className="rounded bg-background px-1.5 py-0.5 font-mono">
+                  {String(run.result?.[key])}
+                </code>
               </span>
-            )}
-            {run.result.ticket_id && (
-              <span>
-                Mã ticket sandbox:{" "}
-                <code className="rounded bg-background px-1.5 py-0.5 font-mono">{run.result.ticket_id}</code>
-              </span>
-            )}
+            ))}
           </div>
         )}
 
-        {hasErrorResult && !run.result?.order_id && !run.result?.ticket_id && (
+        {hasErrorResult && receipts.length === 0 && (
           <div className="flex items-start gap-2 rounded-lg border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="space-y-0.5">

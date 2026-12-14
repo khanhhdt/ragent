@@ -187,6 +187,73 @@ export type Proposal = {
   inventory: { unit_price_cents: number; currency: string; on_hand?: number };
 };
 
+export type TicketProposal = {
+  summary: string;
+};
+
+export type ExpenseProposal = {
+  category: string;
+  amount: number;
+  currency: string;
+  expense_date: string;
+  merchant: string;
+  description: string;
+  has_receipt: boolean;
+};
+
+export type LeaveProposal = {
+  leave_type: string;
+  start_date: string;
+  end_date: string;
+  days: number;
+  reason: string;
+  remaining_balance_days: number;
+};
+
+export type AccessProposal = {
+  resource: string;
+  access_level: string;
+  duration_days: number;
+  justification: string;
+  risk_level: string;
+};
+
+export type DocumentPublishProposal = {
+  document_id: string;
+  document_title: string;
+  target_departments: string[];
+  category?: string | null;
+  summary: string;
+};
+
+export type OnboardingProposal = {
+  employee_name: string;
+  role_title: string;
+  department: string;
+  start_date: string;
+  equipment_bundle: string[];
+  systems: string[];
+};
+
+export type VendorContractProposal = {
+  vendor_name: string;
+  service_scope: string;
+  contract_value: number;
+  currency: string;
+  duration_months: number;
+  has_nda: boolean;
+};
+
+export type AnyProposal =
+  | Proposal
+  | TicketProposal
+  | ExpenseProposal
+  | LeaveProposal
+  | AccessProposal
+  | DocumentPublishProposal
+  | OnboardingProposal
+  | VendorContractProposal;
+
 export type WorkflowOption = {
   id: string;
   version?: number;
@@ -236,9 +303,11 @@ export type PolicyReference = {
 };
 
 export type RunAnalysis = {
-  kind?: "purchase" | "it-ticket" | string;
+  kind?: string;
   category?: "network" | "hardware" | "software" | "access" | "other" | string;
   priority?: "low" | "medium" | "high" | "urgent" | string;
+  risk_level?: "low" | "medium" | "high" | string;
+  warnings?: string[];
   suggested_steps?: string[];
   grounded_hints?: GroundedHint[];
   policy_references?: PolicyReference[];
@@ -264,7 +333,7 @@ export type Run = {
     display_name?: string | null;
     department: string;
   } | null;
-  proposal: Proposal | { summary: string } | null;
+  proposal: AnyProposal | null;
   analysis?: RunAnalysis | null;
   approval: {
     id: string;
@@ -286,6 +355,12 @@ export type Run = {
   result: {
     order_id?: string;
     ticket_id?: string;
+    expense_id?: string;
+    leave_id?: string;
+    grant_id?: string;
+    publish_id?: string;
+    onboarding_id?: string;
+    contract_id?: string;
     code?: string;
     detail?: string;
     error?: string;

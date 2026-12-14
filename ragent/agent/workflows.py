@@ -1,14 +1,39 @@
+import re
 from dataclasses import dataclass
 from typing import Callable
 
 from pydantic import BaseModel
+from sqlalchemy import exists, select
 
-from ragent.agent.sandbox import UnknownSKU
-from ragent.contracts import Proposal, TicketProposal, WorkflowInput
+from ragent.agent.extractors import InvalidWorkflowInput
+from ragent.agent.sandbox import DEFAULT_LEAVE_BALANCE, UnknownSKU, payload_hash
+from ragent.contracts import (
+    AccessProposal,
+    DocumentPublishProposal,
+    ExpenseProposal,
+    LeaveProposal,
+    OnboardingProposal,
+    Proposal,
+    TicketProposal,
+    VendorContractProposal,
+    WorkflowInput,
+)
 from ragent.gateway import GatewayUnavailable, InvalidPurchase, heuristic_triage_ticket
-from ragent.models import AgentRun, Member, Tenant
+from ragent.models import (
+    AgentRun,
+    Document,
+    DocumentGrant,
+    Member,
+    SourceDocument,
+    Tenant,
+    utcnow,
+)
 from ragent.observability import operation
 from ragent.rag.retrieval import RetrievalUnavailable, _quote_matches_chunk
+
+VND_PER_USD = 25_000
+EXPENSE_ESCALATION_VND = 5_000_000
+CONTRACT_ESCALATION_VND = 50_000_000
 
 
 class TerminalWorkflowError(RuntimeError):
@@ -57,7 +82,7 @@ class Workflow:
     policy: Callable | None = None
 
 
-def purchase_policy(settings, proposal: dict) -> PolicyDecision:
+def purchase_policy(settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
     inventory = proposal.get("inventory") or {}
     total_cents = int(proposal.get("quantity", 0)) * int(inventory.get("unit_price_cents", 0))
     if settings.agent_auto_approve_max_cents > 0 and 0 < total_cents <= settings.agent_auto_approve_max_cents:
@@ -79,14 +104,90 @@ def purchase_policy(settings, proposal: dict) -> PolicyDecision:
     )
 
 
-def evaluate_policy(definition: Workflow, settings, proposal: dict) -> PolicyDecision:
+def expense_policy(settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
+    amount = int(proposal.get("amount", 0))
+    currency = proposal.get("currency", "VND")
+    has_receipt = bool(proposal.get("has_receipt", True))
+    vnd_equiv = amount if currency == "VND" else amount * VND_PER_USD
+    usd_cents = int(round(amount * 100 / VND_PER_USD)) if currency == "VND" else amount * 100
+    if not has_receipt:
+        return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_missing_receipt")
+    if vnd_equiv >= EXPENSE_ESCALATION_VND or (
+        settings.agent_escalation_threshold_cents > 0 and usd_cents >= settings.agent_escalation_threshold_cents
+    ):
+        return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_high_value")
+    if settings.agent_auto_approve_max_cents > 0 and 0 < usd_cents <= settings.agent_auto_approve_max_cents:
+        return PolicyDecision(require_approval=False, approver_role="manager", reason="auto_approved_within_limit")
+    return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
+
+
+def leave_policy(_settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
+    if int(proposal.get("days", 1)) >= 5:
+        return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_extended_leave")
+    return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
+
+
+def access_policy(_settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
+    if proposal.get("risk_level") == "high" or int(proposal.get("duration_days", 7)) > 30:
+        return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_high_risk_access")
+    return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
+
+
+def document_publish_policy(_settings, proposal: dict, requester: Member | None = None) -> PolicyDecision:
+    targets = list(proposal.get("target_departments") or [])
+    if len(targets) > 1 or (requester is not None and any(dept != requester.department for dept in targets)):
+        return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_cross_department")
+    return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
+
+
+def onboarding_policy(_settings, proposal: dict, requester: Member | None = None) -> PolicyDecision:
+    target_dept = proposal.get("department")
+    if requester is not None and target_dept and target_dept != requester.department:
+        return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_cross_department")
+    return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
+
+
+def vendor_contract_policy(settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
+    value = int(proposal.get("contract_value", 0))
+    currency = proposal.get("currency", "VND")
+    duration_months = int(proposal.get("duration_months", 12))
+    has_nda = bool(proposal.get("has_nda", False))
+    vnd_equiv = value if currency == "VND" else value * VND_PER_USD
+    usd_cents = int(round(value * 100 / VND_PER_USD)) if currency == "VND" else value * 100
+    if not has_nda:
+        return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_missing_nda")
+    if (
+        vnd_equiv >= CONTRACT_ESCALATION_VND
+        or duration_months > 12
+        or (settings.agent_escalation_threshold_cents > 0 and usd_cents >= settings.agent_escalation_threshold_cents)
+    ):
+        return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_high_value_contract")
+    return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
+
+
+def evaluate_policy(
+    definition: Workflow,
+    settings,
+    proposal: dict,
+    requester: Member | None = None,
+) -> PolicyDecision:
     if definition.policy is not None:
-        return definition.policy(settings, proposal)
+        return definition.policy(settings, proposal, requester)
     return PolicyDecision(
         require_approval=True,
         approver_role=definition.approver_role,
         reason="standard_approval",
     )
+
+
+def _check_external_llm_policy(db, services, run: AgentRun) -> dict | None:
+    tenant = db.get(Tenant, run.tenant_id, populate_existing=True)
+    if services.settings.uses_external_llm and (not tenant or not tenant.allow_external_llm):
+        return {
+            "error": "tenant_provider_policy",
+            "error_detail": "Chính sách tenant không cho phép gọi mô hình LLM bên ngoài.",
+        }
+    return None
 
 
 def _fetch_catalog_best_effort(services) -> list[dict]:
@@ -98,15 +199,26 @@ def _fetch_catalog_best_effort(services) -> list[dict]:
         return []
 
 
-def _retrieve_policy_references(db, services, requester: Member, query: str) -> tuple[list[str], list[dict]]:
+def _retrieve_policy_references(
+    db,
+    services,
+    requester: Member,
+    query: str,
+    *,
+    exclude_document_id: str | None = None,
+) -> tuple[list[str], list[dict]]:
     if not services.rag:
         return [], []
     try:
-        chunks = services.rag.retrieve(db, requester, query, limit=3)
+        chunks = services.rag.retrieve(db, requester, query, limit=4)
         hits = services.rag.hits(db, requester, chunks)
     except RetrievalUnavailable:
         return [], []
-    versions = list(dict.fromkeys(hit.version_id for hit in hits))
+    filtered_hits = [
+        hit for hit in hits
+        if not exclude_document_id or hit.document_id != exclude_document_id
+    ]
+    versions = list(dict.fromkeys(hit.version_id for hit in filtered_hits))
     refs = [
         {
             "version_id": hit.version_id,
@@ -116,18 +228,14 @@ def _retrieve_policy_references(db, services, requester: Member, query: str) -> 
             "excerpt": hit.text[:280].strip(),
             "url": f"/v1/documents/{hit.document_id}/versions/{hit.version_id}/content",
         }
-        for hit in hits[:3]
+        for hit in filtered_hits[:3]
     ]
     return versions, refs
 
 
 def prepare_purchase(db, services, run: AgentRun, requester: Member, data: WorkflowInput):
-    tenant = db.get(Tenant, run.tenant_id, populate_existing=True)
-    if services.settings.uses_external_llm and (not tenant or not tenant.allow_external_llm):
-        return {
-            "error": "tenant_provider_policy",
-            "error_detail": "Chính sách tenant không cho phép gọi mô hình LLM bên ngoài.",
-        }
+    if policy_err := _check_external_llm_policy(db, services, run):
+        return policy_err
     catalog = _fetch_catalog_best_effort(services)
     try:
         try:
@@ -163,7 +271,7 @@ def prepare_purchase(db, services, run: AgentRun, requester: Member, data: Workf
         }
     proposal = Proposal(**spec.model_dump(), inventory=inventory).model_dump()
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
-    policy = evaluate_policy(definition, services.settings, proposal)
+    policy = evaluate_policy(definition, services.settings, proposal, requester)
     knowledge_versions, policy_refs = _retrieve_policy_references(
         db, services, requester, f"chính sách mua hàng purchase policy {spec.sku} {data.request}",
     )
@@ -233,7 +341,7 @@ def prepare_ticket(db, services, run: AgentRun, requester: Member, data: Workflo
 
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
     proposal = TicketProposal(summary=data.request).model_dump()
-    policy = evaluate_policy(definition, services.settings, proposal)
+    policy = evaluate_policy(definition, services.settings, proposal, requester)
     analysis: dict = {
         "kind": "it-ticket",
         "category": triage.category,
@@ -253,12 +361,387 @@ def prepare_ticket(db, services, run: AgentRun, requester: Member, data: Workflo
     }
 
 
+def prepare_expense(db, services, run: AgentRun, requester: Member, data: WorkflowInput):
+    if policy_err := _check_external_llm_policy(db, services, run):
+        return policy_err
+    try:
+        spec = services.gateway.extract_expense(data.request)
+    except InvalidWorkflowInput as error:
+        return {"error": "invalid_expense", "error_detail": str(error)}
+
+    proposal = ExpenseProposal(**spec.model_dump()).model_dump()
+    definition = REGISTRY[(run.workflow_id, run.workflow_version)]
+    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    knowledge_versions, policy_refs = _retrieve_policy_references(
+        db, services, requester, f"quy chế chi tiêu hạn mức công tác phí expense policy {spec.category} {data.request}",
+    )
+    warnings: list[str] = []
+    if not spec.has_receipt:
+        warnings.append("Chưa đính kèm hóa đơn/chứng từ — tự động chuyển cấp Quản trị viên xem xét ngoại lệ.")
+    vnd_equiv = spec.amount if spec.currency == "VND" else spec.amount * VND_PER_USD
+    if vnd_equiv >= EXPENSE_ESCALATION_VND:
+        warnings.append("Khoản chi từ 5.000.000 VND (hoặc tương đương) trở lên — yêu cầu Quản trị viên phê duyệt.")
+
+    analysis: dict = {
+        "kind": "expense-claim",
+        "policy": policy.to_dict(),
+    }
+    if warnings:
+        analysis["warnings"] = warnings
+    if policy_refs:
+        analysis["policy_references"] = policy_refs
+    return {
+        "proposal": proposal,
+        "knowledge_versions": knowledge_versions,
+        "analysis": analysis,
+        "auto_approved": not policy.require_approval,
+    }
+
+
+def prepare_leave(db, services, run: AgentRun, requester: Member, data: WorkflowInput):
+    if policy_err := _check_external_llm_policy(db, services, run):
+        return policy_err
+    try:
+        spec = services.gateway.extract_leave(data.request)
+    except InvalidWorkflowInput as error:
+        return {"error": "invalid_leave", "error_detail": str(error)}
+
+    balance = DEFAULT_LEAVE_BALANCE
+    if services.sandbox and hasattr(services.sandbox, "leave_balance"):
+        with operation("tool_leave_balance"):
+            balance = services.sandbox.leave_balance(requester.id)
+    remaining = balance.sick_remaining_days if spec.leave_type == "sick" else balance.annual_remaining_days
+    if spec.leave_type == "annual" and spec.days > balance.annual_remaining_days:
+        return {
+            "error": "insufficient_leave_balance",
+            "error_detail": (
+                f"Quỹ phép năm còn lại của bạn là {balance.annual_remaining_days} ngày, "
+                f"không đủ cho yêu cầu nghỉ {spec.days} ngày."
+            ),
+            "error_meta": {"requested_days": spec.days, "remaining_days": balance.annual_remaining_days},
+        }
+
+    proposal = LeaveProposal(**spec.model_dump(), remaining_balance_days=remaining).model_dump()
+    definition = REGISTRY[(run.workflow_id, run.workflow_version)]
+    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    knowledge_versions, policy_refs = _retrieve_policy_references(
+        db, services, requester, f"nội quy lao động chính sách nghỉ phép leave policy {spec.leave_type} {data.request}",
+    )
+    warnings: list[str] = []
+    if spec.days >= 5:
+        warnings.append("Đơn nghỉ từ 5 ngày trở lên — tự động chuyển cấp Quản trị viên / HR duyệt.")
+    if spec.leave_type == "sick" and spec.days >= 2:
+        warnings.append("Nghỉ ốm từ 2 ngày trở lên cần bổ sung giấy xác nhận khám bệnh khi quay lại làm việc.")
+
+    analysis: dict = {
+        "kind": "leave-request",
+        "policy": policy.to_dict(),
+    }
+    if warnings:
+        analysis["warnings"] = warnings
+    if policy_refs:
+        analysis["policy_references"] = policy_refs
+    return {
+        "proposal": proposal,
+        "knowledge_versions": knowledge_versions,
+        "analysis": analysis,
+        "auto_approved": not policy.require_approval,
+    }
+
+
+def prepare_access(db, services, run: AgentRun, requester: Member, data: WorkflowInput):
+    if policy_err := _check_external_llm_policy(db, services, run):
+        return policy_err
+    try:
+        spec = services.gateway.extract_access(data.request)
+    except InvalidWorkflowInput as error:
+        return {"error": "invalid_access", "error_detail": str(error)}
+
+    res_lower = spec.resource.casefold()
+    is_sensitive_resource = any(
+        k in res_lower for k in ("prod", "production", "chính thức", "tài chính", "finance", "payroll", "lương", "root", "billing")
+    )
+    if spec.access_level == "admin" or (is_sensitive_resource and spec.access_level in {"write", "admin"}):
+        risk_level = "high"
+    elif spec.access_level == "write" or is_sensitive_resource or spec.duration_days > 30:
+        risk_level = "medium"
+    else:
+        risk_level = "low"
+
+    proposal = AccessProposal(**spec.model_dump(), risk_level=risk_level).model_dump()
+    definition = REGISTRY[(run.workflow_id, run.workflow_version)]
+    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    knowledge_versions, policy_refs = _retrieve_policy_references(
+        db, services, requester, f"chính sách bảo mật phân quyền access control RBAC {spec.resource} {data.request}",
+    )
+    warnings: list[str] = []
+    if risk_level == "high":
+        warnings.append("Yêu cầu quyền mức rủi ro CAO (Admin/Production) — bắt buộc Quản trị viên phê duyệt.")
+    if spec.duration_days > 30:
+        warnings.append("Thời hạn cấp quyền vượt quá 30 ngày — cần Quản trị viên xem xét tuân thủ JIT access.")
+
+    analysis: dict = {
+        "kind": "access-request",
+        "risk_level": risk_level,
+        "policy": policy.to_dict(),
+    }
+    if warnings:
+        analysis["warnings"] = warnings
+    if policy_refs:
+        analysis["policy_references"] = policy_refs
+    return {
+        "proposal": proposal,
+        "knowledge_versions": knowledge_versions,
+        "analysis": analysis,
+        "auto_approved": not policy.require_approval,
+    }
+
+
+def prepare_document_publish(db, services, run: AgentRun, requester: Member, data: WorkflowInput):
+    if not services.rag:
+        return {
+            "error": "workflow_requires_rag",
+            "error_detail": "Quy trình ban hành tài liệu yêu cầu hệ thống chạy ở cấu hình có bật RAG / Thư viện tài liệu.",
+        }
+
+    managed_source = exists().where(SourceDocument.document_id == Document.id)
+    stmt = select(Document).where(
+        Document.tenant_id == run.tenant_id,
+        Document.deleted.is_(False),
+        Document.active_version_id.is_not(None),
+        ~managed_source,
+    )
+    if requester.role != "admin":
+        stmt = stmt.where(Document.owner_id == requester.id)
+    candidates = list(db.scalars(stmt.order_by(Document.updated_at.desc(), Document.created_at.desc()).limit(50)))
+    if not candidates:
+        return {
+            "error": "document_not_found",
+            "error_detail": "Bạn chưa có tài liệu nào ở trạng thái Sẵn sàng trong Thư viện tài liệu để trình duyệt ban hành.",
+        }
+
+    lowered = data.request.casefold()
+    matched_doc: Document | None = None
+    # 1. Exact UUID match
+    for doc in candidates:
+        if doc.id.casefold() in lowered:
+            matched_doc = doc
+            break
+    # 2. Longest title (or stem) substring match
+    if matched_doc is None:
+        title_matches: list[tuple[int, Document]] = []
+        for doc in candidates:
+            title_cf = doc.title.casefold()
+            stem_cf = title_cf.rsplit(".", 1)[0] if "." in title_cf else title_cf
+            if title_cf and title_cf in lowered:
+                title_matches.append((len(title_cf), doc))
+            elif len(stem_cf) >= 3 and stem_cf in lowered:
+                title_matches.append((len(stem_cf), doc))
+        if title_matches:
+            title_matches.sort(key=lambda item: -item[0])
+            matched_doc = title_matches[0][1]
+    # 3. Explicit "latest" phrasing or single available document
+    if matched_doc is None and (
+        len(candidates) == 1
+        or any(k in lowered for k in ("mới nhất", "gần nhất", "latest", "recent"))
+    ):
+        matched_doc = candidates[0]
+
+    if matched_doc is None:
+        sample_titles = ", ".join(doc.title for doc in candidates[:5])
+        return {
+            "error": "document_not_found",
+            "error_detail": f"Chưa xác định được tài liệu cần ban hành. Hãy nêu tên tài liệu trong thư viện của bạn (ví dụ: {sample_titles}).",
+        }
+
+    active_departments = sorted({
+        dept for dept in db.scalars(select(Member.department).where(
+            Member.tenant_id == run.tenant_id, Member.active.is_(True),
+        )) if dept
+    })
+    if any(k in lowered for k in ("toàn công ty", "tất cả phòng", "mọi phòng", "all departments", "company-wide", "toàn bộ")):
+        target_departments = active_departments or [requester.department]
+    else:
+        found: list[str] = []
+        for dept in active_departments:
+            if re.search(rf"\b{re.escape(dept.casefold())}\b", lowered):
+                found.append(dept)
+        if "vận hành" in lowered and "ops" in active_departments and "ops" not in found:
+            found.append("ops")
+        if ("tài chính" in lowered or "kế toán" in lowered) and "finance" in active_departments and "finance" not in found:
+            found.append("finance")
+        target_departments = sorted(set(found)) if found else [requester.department]
+
+    proposal = DocumentPublishProposal(
+        document_id=matched_doc.id,
+        document_title=matched_doc.title,
+        target_departments=target_departments,
+        category=matched_doc.category,
+        summary=data.request.strip()[:500],
+    ).model_dump()
+    definition = REGISTRY[(run.workflow_id, run.workflow_version)]
+    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    knowledge_versions, related_refs = _retrieve_policy_references(
+        db, services, requester, f"{matched_doc.title} {data.request}", exclude_document_id=matched_doc.id,
+    )
+    if matched_doc.active_version_id and matched_doc.active_version_id not in knowledge_versions:
+        knowledge_versions = [matched_doc.active_version_id, *knowledge_versions]
+
+    warnings: list[str] = []
+    if policy.approver_role == "admin":
+        warnings.append(
+            f"Ban hành tài liệu cho nhiều phòng ban / phòng khác ({', '.join(target_departments)}) — yêu cầu Quản trị viên phê duyệt."
+        )
+    if related_refs:
+        warnings.append(f"Phát hiện {len(related_refs)} tài liệu liên quan hiện có trong thư viện — vui lòng đối chiếu trước khi ban hành.")
+
+    analysis: dict = {
+        "kind": "document-publish",
+        "policy": policy.to_dict(),
+    }
+    if warnings:
+        analysis["warnings"] = warnings
+    if related_refs:
+        analysis["policy_references"] = related_refs
+    return {
+        "proposal": proposal,
+        "knowledge_versions": knowledge_versions,
+        "analysis": analysis,
+        "auto_approved": not policy.require_approval,
+    }
+
+
+def prepare_onboarding(db, services, run: AgentRun, requester: Member, data: WorkflowInput):
+    if policy_err := _check_external_llm_policy(db, services, run):
+        return policy_err
+    try:
+        spec = services.gateway.extract_onboarding(data.request, requester.department)
+    except InvalidWorkflowInput as error:
+        return {"error": "invalid_onboarding", "error_detail": str(error)}
+
+    proposal = OnboardingProposal(**spec.model_dump()).model_dump()
+    definition = REGISTRY[(run.workflow_id, run.workflow_version)]
+    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    knowledge_versions, policy_refs = _retrieve_policy_references(
+        db, services, requester, f"onboarding checklist nhân sự mới {spec.department} {spec.role_title}",
+    )
+    warnings: list[str] = []
+    if spec.department != requester.department:
+        warnings.append(
+            f"Chuẩn bị onboarding cho phòng ban khác ({spec.department}) — yêu cầu Quản trị viên phê duyệt."
+        )
+
+    analysis: dict = {
+        "kind": "onboarding",
+        "policy": policy.to_dict(),
+    }
+    if warnings:
+        analysis["warnings"] = warnings
+    if policy_refs:
+        analysis["policy_references"] = policy_refs
+    return {
+        "proposal": proposal,
+        "knowledge_versions": knowledge_versions,
+        "analysis": analysis,
+        "auto_approved": not policy.require_approval,
+    }
+
+
+def prepare_vendor_contract(db, services, run: AgentRun, requester: Member, data: WorkflowInput):
+    if policy_err := _check_external_llm_policy(db, services, run):
+        return policy_err
+    try:
+        spec = services.gateway.extract_vendor_contract(data.request)
+    except InvalidWorkflowInput as error:
+        return {"error": "invalid_vendor_contract", "error_detail": str(error)}
+
+    proposal = VendorContractProposal(**spec.model_dump()).model_dump()
+    definition = REGISTRY[(run.workflow_id, run.workflow_version)]
+    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    knowledge_versions, policy_refs = _retrieve_policy_references(
+        db, services, requester, f"quy định nhà cung cấp hợp đồng NDA vendor procurement {spec.vendor_name} {spec.service_scope}",
+    )
+    warnings: list[str] = []
+    if not spec.has_nda:
+        warnings.append("Chưa đề cập thỏa thuận bảo mật (NDA) — bắt buộc Quản trị viên / Pháp chế duyệt.")
+    vnd_equiv = spec.contract_value if spec.currency == "VND" else spec.contract_value * VND_PER_USD
+    if vnd_equiv >= CONTRACT_ESCALATION_VND:
+        warnings.append("Giá trị hợp đồng từ 50.000.000 VND trở lên — chuyển cấp Quản trị viên phê duyệt.")
+    if spec.duration_months > 12:
+        warnings.append("Thời hạn hợp đồng trên 12 tháng — yêu cầu Quản trị viên xem xét cam kết dài hạn.")
+
+    analysis: dict = {
+        "kind": "vendor-contract",
+        "policy": policy.to_dict(),
+    }
+    if warnings:
+        analysis["warnings"] = warnings
+    if policy_refs:
+        analysis["policy_references"] = policy_refs
+    return {
+        "proposal": proposal,
+        "knowledge_versions": knowledge_versions,
+        "analysis": analysis,
+        "auto_approved": not policy.require_approval,
+    }
+
+
 def create_order(services, tenant_id, execution_key, proposal):
     return services.sandbox.order(tenant_id, execution_key, proposal)
 
 
 def create_ticket(services, tenant_id, execution_key, proposal):
     return services.sandbox.ticket(tenant_id, execution_key, proposal)
+
+
+def create_expense(services, tenant_id, execution_key, proposal):
+    return services.sandbox.expense(tenant_id, execution_key, proposal)
+
+
+def create_leave(services, tenant_id, execution_key, proposal):
+    return services.sandbox.leave(tenant_id, execution_key, proposal)
+
+
+def create_access_grant(services, tenant_id, execution_key, proposal):
+    return services.sandbox.access_grant(tenant_id, execution_key, proposal)
+
+
+def publish_document(services, tenant_id, execution_key, proposal: DocumentPublishProposal):
+    checksum = payload_hash(proposal.model_dump())
+    with services.sessions.begin() as db:
+        doc = db.scalar(select(Document).where(
+            Document.id == proposal.document_id,
+            Document.tenant_id == tenant_id,
+            Document.deleted.is_(False),
+        ).with_for_update())
+        if not doc:
+            raise TerminalWorkflowError(
+                "Tài liệu không còn tồn tại hoặc đã bị xóa trước khi công bố.",
+                code="document_not_found",
+                needs_reconciliation=False,
+            )
+        existing_depts = set(db.scalars(select(DocumentGrant.grantee).where(
+            DocumentGrant.document_id == doc.id,
+            DocumentGrant.kind == "department",
+        )))
+        for dept in proposal.target_departments:
+            if dept not in existing_depts:
+                db.add(DocumentGrant(document_id=doc.id, kind="department", grantee=dept))
+        if proposal.category and not doc.category:
+            doc.category = proposal.category
+        doc.updated_at = utcnow()
+    return {
+        "publish_id": f"pub-{proposal.document_id[:8]}-{execution_key[:8]}",
+        "payload_hash": checksum,
+    }
+
+
+def create_onboarding(services, tenant_id, execution_key, proposal):
+    return services.sandbox.onboarding(tenant_id, execution_key, proposal)
+
+
+def create_vendor_contract(services, tenant_id, execution_key, proposal):
+    return services.sandbox.vendor_contract(tenant_id, execution_key, proposal)
 
 
 DEFINITIONS = (
@@ -285,6 +768,78 @@ DEFINITIONS = (
         description="Phân loại sự cố, gợi ý tự xử lý từ tài liệu IT nội bộ theo quyền ACL và mở ticket có duyệt.",
         placeholder="Ví dụ: Máy tính không kết nối được VPN nội bộ",
     ),
+    Workflow(
+        id="expense-claim",
+        version=1,
+        title="Thanh toán chi phí",
+        input_schema=WorkflowInput,
+        prepare=prepare_expense,
+        tool=Tool("expense", 1, ExpenseProposal, "expense_id", create_expense),
+        approver_role="manager",
+        description="Bóc tách khoản chi, đối chiếu quy chế công tác phí qua RAG, kiểm tra chứng từ & gửi duyệt hoàn ứng.",
+        placeholder="Ví dụ: Hoàn ứng 1,2 triệu tiếp khách tại nhà hàng ABC ngày 12/12",
+        policy=expense_policy,
+    ),
+    Workflow(
+        id="leave-request",
+        version=1,
+        title="Đăng ký nghỉ phép",
+        input_schema=WorkflowInput,
+        prepare=prepare_leave,
+        tool=Tool("leave", 1, LeaveProposal, "leave_id", create_leave),
+        approver_role="manager",
+        description="Kiểm tra quỹ phép còn lại, đối chiếu nội quy lao động qua RAG và gửi quản lý phê duyệt.",
+        placeholder="Ví dụ: Xin nghỉ phép năm từ 20/12 đến 22/12 để về quê",
+        policy=leave_policy,
+    ),
+    Workflow(
+        id="access-request",
+        version=1,
+        title="Xin cấp quyền hệ thống",
+        input_schema=WorkflowInput,
+        prepare=prepare_access,
+        tool=Tool("access", 1, AccessProposal, "grant_id", create_access_grant),
+        approver_role="manager",
+        description="Đánh giá mức rủi ro, kiểm tra chính sách RBAC/JIT qua RAG và cấp quyền có thời hạn sau khi duyệt.",
+        placeholder="Ví dụ: Xin quyền đọc database staging trong 7 ngày để kiểm thử",
+        policy=access_policy,
+    ),
+    Workflow(
+        id="document-publish",
+        version=1,
+        title="Ban hành tài liệu",
+        input_schema=WorkflowInput,
+        prepare=prepare_document_publish,
+        tool=Tool("publish", 1, DocumentPublishProposal, "publish_id", publish_document),
+        approver_role="manager",
+        description="Đối chiếu tài liệu hiện có trong thư viện Ragent và tự động mở ACL phòng ban khi được duyệt.",
+        placeholder="Ví dụ: Ban hành tài liệu policy.txt cho phòng ops",
+        policy=document_publish_policy,
+    ),
+    Workflow(
+        id="onboarding",
+        version=1,
+        title="Onboarding nhân sự mới",
+        input_schema=WorkflowInput,
+        prepare=prepare_onboarding,
+        tool=Tool("onboarding", 1, OnboardingProposal, "onboarding_id", create_onboarding),
+        approver_role="manager",
+        description="Đề xuất bộ thiết bị & hệ thống theo vị trí, tra cứu checklist onboarding qua RAG và gửi duyệt.",
+        placeholder="Ví dụ: Onboarding Nguyễn Văn A, vị trí Backend Engineer, phòng ops, nhận việc 01/01",
+        policy=onboarding_policy,
+    ),
+    Workflow(
+        id="vendor-contract",
+        version=1,
+        title="Duyệt nhà cung cấp / Hợp đồng",
+        input_schema=WorkflowInput,
+        prepare=prepare_vendor_contract,
+        tool=Tool("contract", 1, VendorContractProposal, "contract_id", create_vendor_contract),
+        approver_role="manager",
+        description="Kiểm tra giá trị hợp đồng, điều khoản NDA và đối chiếu quy định mua sắm/pháp lý trước khi duyệt.",
+        placeholder="Ví dụ: Duyệt hợp đồng nhà cung cấp FPT Cloud dịch vụ hạ tầng giá trị 80 triệu trong 12 tháng, đã có NDA",
+        policy=vendor_contract_policy,
+    ),
 )
 REGISTRY = {(item.id, item.version): item for item in DEFINITIONS}
 
@@ -302,11 +857,7 @@ def required_approver_role(run: AgentRun) -> str | None:
 
 def approver_roles(settings=None) -> set[str]:
     roles = {item.approver_role for item in REGISTRY.values()}
-    if settings is not None and getattr(settings, "agent_escalation_threshold_cents", 0) > 0:
-        roles.add("admin")
-    else:
-        # Escalated runs may already exist in DB even if threshold changed later.
-        roles.add("admin")
+    roles.add("admin")
     return roles
 
 
