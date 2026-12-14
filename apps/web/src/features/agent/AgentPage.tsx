@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { ArrowRight, RefreshCw, ShoppingCart, Ticket, Workflow } from "lucide-react";
+import { ArrowRight, Package, RefreshCw, ShoppingCart, Sparkles, Ticket, Workflow } from "lucide-react";
 import { api, json } from "@/lib/api";
-import type { Run, WorkflowOption } from "@/lib/types";
-import { cn, errorMessage } from "@/lib/utils";
+import type { CatalogItem, Profile, Run, WorkflowOption, WorkflowRouteSuggestion } from "@/lib/types";
+import { cn, errorMessage, formatCurrency } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -19,32 +19,58 @@ const ACTIVE_RUN_STATUSES = new Set([
   "rejected_pending",
 ]);
 
-const STATUS_TABS = [
+const BASE_STATUS_TABS = [
   { id: "all", label: "Tất cả" },
   { id: "pending_approval", label: "Chờ duyệt" },
   { id: "succeeded", label: "Hoàn tất" },
-  { id: "other", label: "Từ chối / Lỗi" },
+  { id: "other", label: "Từ chối / Hết hạn / Lỗi" },
 ] as const;
 
-export function AgentPage() {
+type StatusTabId = (typeof BASE_STATUS_TABS)[number]["id"] | "reconciliation";
+
+export function AgentPage({ profile }: { profile?: Profile }) {
   const [workflows, setWorkflows] = useState<WorkflowOption[]>([]);
+  const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [selected, setSelected] = useState("");
   const [request, setRequest] = useState("");
+  const [routeHint, setRouteHint] = useState<WorkflowRouteSuggestion | null>(null);
+  const [routing, setRouting] = useState(false);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [reconciliationRuns, setReconciliationRuns] = useState<Run[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string>("");
-  const [statusTab, setStatusTab] = useState<(typeof STATUS_TABS)[number]["id"]>("all");
+  const [statusTab, setStatusTab] = useState<StatusTabId>("all");
   const [loadingRuns, setLoadingRuns] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const toast = useToast();
+
+  const canReconcile = profile?.role === "admin" || profile?.role === "operator";
+
+  const statusTabs = useMemo(() => {
+    const base: { id: StatusTabId; label: string; count?: number }[] = [...BASE_STATUS_TABS];
+    if (canReconcile) {
+      base.push({
+        id: "reconciliation",
+        label: "Cần đối soát",
+        count: reconciliationRuns.length,
+      });
+    }
+    return base;
+  }, [canReconcile, reconciliationRuns.length]);
 
   const loadRuns = useCallback(async () => {
     const items = await api<Run[]>("/v1/agent/runs?limit=50");
     setRuns(items);
+    if (canReconcile) {
+      const recon = await api<Run[]>("/v1/agent/runs?scope=reconciliation&limit=50").catch(() => []);
+      setReconciliationRuns(recon);
+    }
     setSelectedRunId((prev) => (prev && items.some((r) => r.id === prev) ? prev : items[0]?.id || ""));
     setLoadingRuns(false);
-  }, []);
+  }, [canReconcile]);
 
   useEffect(() => {
     void api<WorkflowOption[]>("/v1/agent/workflows")
@@ -53,6 +79,9 @@ export function AgentPage() {
         setSelected(items[0]?.id || "");
       })
       .catch((e) => setError(errorMessage(e)));
+    void api<CatalogItem[]>("/v1/agent/catalog")
+      .then((items) => setCatalog(items))
+      .catch(() => setCatalog([]));
     void loadRuns().catch((e) => {
       setError(errorMessage(e));
       setLoadingRuns(false);
@@ -98,18 +127,44 @@ export function AgentPage() {
     }
   }
 
+  async function handleAutoRoute() {
+    if (!request.trim() || routing) return;
+    setRouting(true);
+    setError("");
+    try {
+      const suggestion = await api<WorkflowRouteSuggestion>(
+        "/v1/agent/route",
+        json("POST", { request: request.trim() }),
+      );
+      setRouteHint(suggestion);
+      if (workflows.some((wf) => wf.id === suggestion.workflow_id)) {
+        setSelected(suggestion.workflow_id);
+      }
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setRouting(false);
+    }
+  }
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!selected || !request.trim()) return;
     setBusy(true);
     setError("");
     try {
-      const result = await api<{ id: string }>(
-        "/v1/agent/runs",
-        json("POST", { workflow_id: selected, input: { request } }),
-      );
+      const idempotencyKey =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const result = await api<{ id: string }>("/v1/agent/runs", {
+        ...json("POST", { workflow_id: selected, input: { request } }),
+        headers: { "Idempotency-Key": idempotencyKey },
+      });
       setRequest("");
+      setRouteHint(null);
       setSelectedRunId(result.id);
+      if (statusTab === "reconciliation") setStatusTab("all");
       await loadRuns();
       toast.success("Đã gửi yêu cầu nghiệp vụ.");
     } catch (caught) {
@@ -119,19 +174,55 @@ export function AgentPage() {
     }
   }
 
+  async function handleCancel(runId: string) {
+    setCancellingId(runId);
+    setError("");
+    try {
+      await api<Run>(`/v1/agent/runs/${runId}/cancel`, { method: "POST" });
+      await loadRuns();
+      toast.info("Đã hủy yêu cầu nghiệp vụ.");
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setCancellingId(null);
+    }
+  }
+
+  async function handleReconcile(runId: string) {
+    setReconcilingId(runId);
+    setError("");
+    try {
+      const updated = await api<Run>(`/v1/agent/runs/${runId}/reconcile`, { method: "POST" });
+      await loadRuns();
+      toast.success(
+        updated.status === "succeeded"
+          ? "Đối soát thành công: đã tìm thấy biên nhận ở hệ thống đích."
+          : "Đối soát hoàn tất: hệ thống đích chưa tạo đơn/ticket.",
+      );
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setReconcilingId(null);
+    }
+  }
+
+  const activeWorkflow = workflows.find((wf) => wf.id === selected);
+
   const filteredRuns = useMemo(() => {
+    if (statusTab === "reconciliation") return reconciliationRuns;
     if (statusTab === "all") return runs;
     if (statusTab === "other") {
       return runs.filter((r) =>
-        ["rejected", "rejected_pending", "denied", "failed", "needs_reconciliation"].includes(r.status),
+        ["rejected", "rejected_pending", "denied", "failed", "expired", "cancelled", "needs_reconciliation"].includes(
+          r.status,
+        ),
       );
     }
     return runs.filter((r) => r.status === statusTab);
-  }, [runs, statusTab]);
+  }, [runs, reconciliationRuns, statusTab]);
 
   const activeRun =
     filteredRuns.find((r) => r.id === selectedRunId) ||
-    runs.find((r) => r.id === selectedRunId) ||
     filteredRuns[0] ||
     null;
 
@@ -151,7 +242,10 @@ export function AgentPage() {
                   <button
                     key={wf.id}
                     type="button"
-                    onClick={() => setSelected(wf.id)}
+                    onClick={() => {
+                      setSelected(wf.id);
+                      setRouteHint(null);
+                    }}
                     className={cn(
                       "flex cursor-pointer items-center gap-3 rounded-xl border p-3.5 text-left transition-colors",
                       active
@@ -167,12 +261,13 @@ export function AgentPage() {
                     >
                       <Icon className="h-4 w-4" />
                     </span>
-                    <div>
+                    <div className="min-w-0">
                       <strong className="block text-sm font-semibold">{wf.title}</strong>
-                      <span className="text-xs text-muted-foreground">
-                        {wf.id === "purchase"
-                          ? "Kiểm tồn kho, tạo đề xuất & chờ quản lý duyệt"
-                          : "Tham chiếu tài liệu IT nội bộ & mở ticket có duyệt"}
+                      <span className="block text-xs text-muted-foreground">
+                        {wf.description ||
+                          (wf.id === "purchase"
+                            ? "Kiểm tồn kho, tạo đề xuất & chờ quản lý duyệt"
+                            : "Tham chiếu tài liệu IT nội bộ & mở ticket có duyệt")}
                       </span>
                     </div>
                   </button>
@@ -180,6 +275,31 @@ export function AgentPage() {
               })}
             </div>
           </div>
+
+          {selected === "purchase" && catalog.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <Package className="h-3.5 w-3.5" />
+                Danh mục kho sẵn có (bấm để điền nhanh)
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {catalog.map((item) => (
+                  <button
+                    key={item.sku}
+                    type="button"
+                    onClick={() => setRequest(`Mua 1 ${item.name} (${item.sku})`)}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-muted/35 px-2.5 py-1.5 text-xs transition-colors hover:border-primary/40 hover:bg-muted/70"
+                  >
+                    <code className="font-mono font-semibold text-primary">{item.sku}</code>
+                    <span className="text-foreground">{item.name}</span>
+                    <span className="text-muted-foreground">
+                      {formatCurrency(item.unit_price_cents, item.currency)} · còn {item.on_hand}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <label
@@ -193,19 +313,42 @@ export function AgentPage() {
                 id="agent-request-input"
                 value={request}
                 maxLength={2000}
-                onChange={(e) => setRequest(e.target.value)}
+                onChange={(e) => {
+                  setRequest(e.target.value);
+                  setRouteHint(null);
+                }}
                 placeholder={
-                  selected === "purchase"
+                  activeWorkflow?.placeholder ||
+                  (selected === "purchase"
                     ? "Ví dụ: Mua 2 máy LAP-100"
-                    : "Ví dụ: Máy tính không kết nối được VPN"
+                    : "Ví dụ: Máy tính không kết nối được VPN")
                 }
                 className="h-10 flex-1"
               />
+              {workflows.length > 1 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="lg"
+                  disabled={routing || !request.trim()}
+                  onClick={() => void handleAutoRoute()}
+                  title="Tự động gợi ý quy trình phù hợp nhất từ mô tả"
+                >
+                  {routing ? <Spinner /> : <Sparkles className="h-4 w-4" />}
+                  Gợi ý luồng
+                </Button>
+              )}
               <Button type="submit" size="lg" disabled={busy || !selected || !request.trim()}>
                 {busy ? <Spinner /> : null}
                 Gửi yêu cầu <ArrowRight className="h-4 w-4" />
               </Button>
             </div>
+            {routeHint && (
+              <p className="text-xs text-muted-foreground">
+                Đã chọn <strong className="text-foreground">{routeHint.workflow_id}</strong> (độ tin cậy{" "}
+                {Math.round(routeHint.confidence * 100)}%): {routeHint.reason}
+              </p>
+            )}
           </div>
 
           <ErrorAlert error={error} />
@@ -215,19 +358,24 @@ export function AgentPage() {
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            {STATUS_TABS.map((item) => (
+            {statusTabs.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setStatusTab(item.id)}
                 className={cn(
-                  "cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
                   statusTab === item.id
                     ? "bg-primary text-primary-foreground"
                     : "bg-muted text-muted-foreground hover:text-foreground",
                 )}
               >
                 {item.label}
+                {typeof item.count === "number" && item.count > 0 && (
+                  <span className="rounded-full bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                    {item.count}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -244,11 +392,19 @@ export function AgentPage() {
         ) : filteredRuns.length === 0 ? (
           <EmptyState
             icon={<Workflow className="h-5 w-5" />}
-            title={runs.length === 0 ? "Chưa có yêu cầu nào" : "Không có yêu cầu ở trạng thái này"}
+            title={
+              statusTab === "reconciliation"
+                ? "Không có yêu cầu nào cần đối soát"
+                : runs.length === 0
+                  ? "Chưa có yêu cầu nào"
+                  : "Không có yêu cầu ở trạng thái này"
+            }
             description={
-              runs.length === 0
-                ? "Chọn quy trình phía trên và gửi yêu cầu đầu tiên để theo dõi tiến trình tự động."
-                : "Chọn bộ lọc trạng thái khác để xem các yêu cầu trước đó."
+              statusTab === "reconciliation"
+                ? "Mọi hành động thực thi với hệ thống đích đều đã đồng bộ trạng thái."
+                : runs.length === 0
+                  ? "Chọn quy trình phía trên và gửi yêu cầu đầu tiên để theo dõi tiến trình tự động."
+                  : "Chọn bộ lọc trạng thái khác để xem các yêu cầu trước đó."
             }
           />
         ) : (
@@ -273,11 +429,28 @@ export function AgentPage() {
                       <StatusBadge value={item.status} />
                     </div>
                     <p className="line-clamp-2 text-sm font-medium text-foreground">{item.request}</p>
+                    {item.created_at && (
+                      <span className="text-[11px] text-muted-foreground">
+                        {new Date(item.created_at).toLocaleString("vi-VN")}
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </Card>
-            <div>{activeRun && <RunDetailsCard run={activeRun} />}</div>
+            <div>
+              {activeRun && (
+                <RunDetailsCard
+                  run={activeRun}
+                  canCancel={statusTab !== "reconciliation"}
+                  cancelling={cancellingId === activeRun.id}
+                  onCancel={() => void handleCancel(activeRun.id)}
+                  canReconcile={canReconcile}
+                  reconciling={reconcilingId === activeRun.id}
+                  onReconcile={() => void handleReconcile(activeRun.id)}
+                />
+              )}
+            </div>
           </div>
         )}
       </div>

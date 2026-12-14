@@ -6,6 +6,7 @@ export type Profile = {
   role: string;
   department: string;
   model: string;
+  can_approve?: boolean;
   features: { rag: boolean; agent: boolean };
 };
 
@@ -190,6 +191,64 @@ export type WorkflowOption = {
   id: string;
   version?: number;
   title: string;
+  description?: string;
+  approver_role?: string;
+  placeholder?: string;
+};
+
+export type CatalogItem = {
+  sku: string;
+  name: string;
+  on_hand: number;
+  unit_price_cents: number;
+  currency: string;
+};
+
+export type WorkflowRouteSuggestion = {
+  workflow_id: string;
+  confidence: number;
+  reason: string;
+};
+
+export type AuditEventItem = {
+  action: string;
+  actor_id?: string | null;
+  actor_name?: string | null;
+  created_at: string;
+};
+
+export type GroundedHint = {
+  version_id: string;
+  document_id: string;
+  title: string;
+  page: number | null;
+  quote: string;
+  url: string;
+};
+
+export type PolicyReference = {
+  version_id: string;
+  document_id: string;
+  title: string;
+  page: number | null;
+  excerpt: string;
+  url: string;
+};
+
+export type RunAnalysis = {
+  kind?: "purchase" | "it-ticket" | string;
+  category?: "network" | "hardware" | "software" | "access" | "other" | string;
+  priority?: "low" | "medium" | "high" | "urgent" | string;
+  suggested_steps?: string[];
+  grounded_hints?: GroundedHint[];
+  policy_references?: PolicyReference[];
+  total_cents?: number;
+  currency?: string;
+  policy?: {
+    require_approval: boolean;
+    approver_role: string;
+    reason: string;
+  };
 };
 
 export type Run = {
@@ -198,16 +257,42 @@ export type Run = {
   request: string;
   workflow_id?: string;
   workflow_version?: number;
+  created_at?: string;
+  updated_at?: string;
+  requester?: {
+    id: string;
+    display_name?: string | null;
+    department: string;
+  } | null;
   proposal: Proposal | { summary: string } | null;
+  analysis?: RunAnalysis | null;
   approval: {
     id: string;
     proposal_hash: string;
     action_key?: string;
     expires_at?: string;
     decision: string | null;
+    decided_by?: string | null;
+    decided_by_name?: string | null;
+    decided_at?: string | null;
+    comment?: string | null;
   } | null;
-  result: { order_id?: string; ticket_id?: string; code?: string; error?: string } | null;
+  tool_execution?: {
+    action_key: string;
+    status: string;
+    execution_key: string;
+    created_at: string;
+  } | null;
+  result: {
+    order_id?: string;
+    ticket_id?: string;
+    code?: string;
+    detail?: string;
+    error?: string;
+    meta?: Record<string, unknown>;
+  } | null;
   knowledge?: { title: string; url: string }[];
+  audit_events?: AuditEventItem[];
 };
 
 export type EvaluationDatasetInfo = {

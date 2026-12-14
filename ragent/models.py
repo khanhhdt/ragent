@@ -147,6 +147,10 @@ class MessageFeedback(Base):
 
 class AgentRun(Base):
     __tablename__ = "agent_runs"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "requester_id", "idempotency_key", name="uq_agent_runs_idempotency"),
+        Index("ix_agent_runs_tenant_requester_created", "tenant_id", "requester_id", "created_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
     requester_id: Mapped[str] = mapped_column(ForeignKey("members.id"))
@@ -156,9 +160,13 @@ class AgentRun(Base):
     workflow_version: Mapped[int] = mapped_column(default=1)
     workflow_input: Mapped[dict | None] = mapped_column(JSON)
     knowledge_versions: Mapped[list] = mapped_column(JSON, default=list)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    analysis: Mapped[dict | None] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(24), default="queued")
     proposal: Mapped[dict | None] = mapped_column(JSON)
     result: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Approval(Base):
@@ -172,6 +180,7 @@ class Approval(Base):
     decision: Mapped[str | None] = mapped_column(String(12))
     decided_by: Mapped[str | None] = mapped_column(ForeignKey("members.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    comment: Mapped[str | None] = mapped_column(String(500))
 
 
 class ToolExecution(Base):
@@ -188,6 +197,9 @@ class ToolExecution(Base):
 
 class AuditEvent(Base):
     __tablename__ = "audit_events"
+    __table_args__ = (
+        Index("ix_audit_events_run_created", "run_id", "created_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"))

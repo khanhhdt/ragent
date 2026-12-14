@@ -42,3 +42,10 @@ groups:
           severity: warning
         annotations:
           summary: One or more running jobs have exceeded their worker lease
+      - alert: RagentAgentNeedsReconciliation
+        expr: sum(increase(ragent_agent_runs_total{status="needs_reconciliation"}[15m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: One or more agent runs require manual reconciliation

@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from ragent.config import Settings
-from ragent.contracts import Inventory, Proposal, TicketProposal
+from ragent.contracts import CatalogItem, Inventory, Proposal, TicketProposal
 from ragent.db import sessions
 from ragent.models import SandboxOrder, new_id
 
@@ -17,6 +17,12 @@ INVENTORY = {
     "LAP-100": Inventory(on_hand=5, unit_price_cents=96000, currency="USD"),
     "MON-200": Inventory(on_hand=20, unit_price_cents=27900, currency="USD"),
     "KEY-300": Inventory(on_hand=80, unit_price_cents=4900, currency="USD"),
+}
+
+CATALOG_NAMES = {
+    "LAP-100": 'Laptop doanh nghiệp 14"',
+    "MON-200": 'Màn hình 27" 4K',
+    "KEY-300": "Bàn phím cơ văn phòng",
 }
 
 
@@ -28,11 +34,20 @@ class UnknownSKU(ValueError):
     pass
 
 
+class TerminalSandboxError(RuntimeError):
+    """Non-retryable connector error (e.g. HTTP 409 policy/idempotency conflict)."""
+
+
 class SandboxClient:
     def __init__(self, settings: Settings):
         self.http = httpx.Client(base_url=settings.sandbox_url, headers={
             "X-Sandbox-Token": settings.sandbox_token.get_secret_value(),
         }, timeout=httpx.Timeout(8, connect=3))
+
+    def catalog(self) -> list[CatalogItem]:
+        response = self.http.get("/inventory")
+        response.raise_for_status()
+        return [CatalogItem.model_validate(item) for item in response.json()]
 
     def inventory(self, sku: str) -> Inventory:
         response = self.http.get(f"/inventory/{sku}")
@@ -46,6 +61,16 @@ class SandboxClient:
     def ticket(self, tenant_id: str, key: str, proposal: TicketProposal) -> dict:
         return self.execute(f"/tickets/{tenant_id}/{key}", proposal.model_dump())
 
+    def lookup_receipt(self, kind: str, tenant_id: str, key: str, expected_hash: str) -> dict | None:
+        prefix = "orders" if kind == "order" else f"{kind}s"
+        response = self.http.get(f"/{prefix}/{tenant_id}/{key}")
+        if response.status_code == 404:
+            return None
+        receipt = response.raise_for_status().json()
+        if receipt.get("payload_hash") != expected_hash:
+            raise TerminalSandboxError("Execution key is already bound to a different proposal")
+        return receipt
+
     def execute(self, url: str, payload: dict) -> dict:
         checksum = payload_hash(payload)
         # Also reconcile on a fresh worker after a prior process died mid-call.
@@ -53,10 +78,20 @@ class SandboxClient:
         if current.status_code != 404:
             receipt = current.raise_for_status().json()
             if receipt["payload_hash"] != checksum:
-                raise RuntimeError("Execution key is already bound to a different proposal")
+                raise TerminalSandboxError("Execution key is already bound to a different proposal")
             return receipt
         try:
-            return self.http.put(url, json=payload).raise_for_status().json()
+            response = self.http.put(url, json=payload)
+            if 400 <= response.status_code < 500 and response.status_code != 429:
+                detail = response.text[:200]
+                try:
+                    parsed = response.json()
+                    if isinstance(parsed, dict) and isinstance(parsed.get("detail"), str):
+                        detail = parsed["detail"]
+                except Exception:
+                    pass
+                raise TerminalSandboxError(detail or f"Sandbox rejected request ({response.status_code})")
+            return response.raise_for_status().json()
         except httpx.TransportError:
             result = self.http.get(url)
             if result.status_code == 200:
@@ -76,6 +111,19 @@ def create_app(settings: Settings | None = None, session_factory=None):
             raise HTTPException(403, "Sandbox access required")
 
     app = FastAPI(title="Purchase sandbox", dependencies=[Depends(authorized)])
+
+    @app.get("/inventory", response_model=list[CatalogItem])
+    def list_inventory():
+        return [
+            CatalogItem(
+                sku=sku,
+                name=CATALOG_NAMES.get(sku, sku),
+                on_hand=item.on_hand,
+                unit_price_cents=item.unit_price_cents,
+                currency=item.currency,
+            )
+            for sku, item in INVENTORY.items()
+        ]
 
     @app.get("/inventory/{sku}", response_model=Inventory)
     def inventory(sku: str):

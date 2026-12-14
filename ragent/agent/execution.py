@@ -1,80 +1,200 @@
 from datetime import timedelta
 from typing import TypedDict
 
+import httpx
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
+from opentelemetry.trace import get_current_span
 from sqlalchemy import select
 
+from ragent.agent.sandbox import TerminalSandboxError, payload_hash
+from ragent.agent.workflows import (
+    REGISTRY,
+    TerminalWorkflowError,
+    evaluate_policy,
+    may_review,
+)
 from ragent.models import AgentRun, Approval, AuditEvent, Member, ToolExecution, utc_time, utcnow
-from ragent.observability import operation
-from ragent.agent.sandbox import payload_hash
-from ragent.agent.workflows import REGISTRY, may_review
+from ragent.observability import AGENT_RUNS, operation
 
 
 class WorkflowState(TypedDict, total=False):
     request: str
     proposal: dict
     approved: bool
+    auto_approved: bool
     knowledge_versions: list
+    analysis: dict
     result: dict
     error: str
+    error_detail: str
+    error_meta: dict
 
 
 def audit(db, run: AgentRun, action: str, actor_id: str | None = None):
     db.add(AuditEvent(tenant_id=run.tenant_id, run_id=run.id, action=action, actor_id=actor_id))
 
 
-def advance_workflow(db, run: AgentRun, services):
-    definition = REGISTRY.get((run.workflow_id, run.workflow_version))
-    if not definition or run.workflow_id not in services.settings.enabled_workflows:
-        run.status = "denied"
-        run.result = {"code": "workflow_unavailable"}
-        audit(db, run, "workflow_unavailable")
-        return
+def _record_run_metric(workflow_id: str, status: str):
+    AGENT_RUNS.labels(workflow_id, status).inc()
+
+
+def _upsert_tool_execution(
+    db,
+    run_id: str,
+    action_key: str,
+    tool_version: int,
+    proposal_hash: str,
+    status: str,
+    receipt: dict | None = None,
+):
+    existing = db.get(ToolExecution, (run_id, action_key))
+    if existing is None:
+        db.add(ToolExecution(
+            run_id=run_id,
+            action_key=action_key,
+            tool_version=tool_version,
+            execution_key=run_id,
+            payload_hash=proposal_hash,
+            status=status,
+            receipt=receipt,
+        ))
+    else:
+        existing.tool_version = tool_version
+        existing.payload_hash = proposal_hash
+        existing.status = status
+        if receipt is not None:
+            existing.receipt = receipt
+
+
+def _build_and_invoke_graph(
+    services,
+    run_snapshot: dict,
+    approval_decision: str | None,
+    *,
+    shared_db=None,
+) -> dict:
+    definition = REGISTRY[(run_snapshot["workflow_id"], run_snapshot["workflow_version"])]
     tool = definition.tool
-    requester = db.get(Member, run.requester_id, populate_existing=True)
-    if (
-        not requester or not requester.active
-        or requester.tenant_id != run.tenant_id or requester.department != run.department
-    ):
-        run.status = "denied"
-        audit(db, run, "requester_access_revoked")
-        return
-    approval = db.scalar(select(Approval).where(
-        Approval.run_id == run.id, Approval.action_key == tool.key,
-    ))
+    run_id = run_snapshot["id"]
+    tenant_id = run_snapshot["tenant_id"]
+    requester_id = run_snapshot["requester_id"]
+    department = run_snapshot["department"]
+
+    def _with_read_db(fn):
+        if shared_db is not None:
+            return fn(shared_db)
+        with services.sessions() as read_db:
+            return fn(read_db)
 
     def prepare(state: WorkflowState):
-        payload = definition.input_schema.model_validate(run.workflow_input or {"request": state["request"]})
-        return definition.prepare(db, services, run, requester, payload)
+        payload = definition.input_schema.model_validate(
+            run_snapshot["workflow_input"] or {"request": state["request"]}
+        )
+
+        def _run_prepare(read_db):
+            run_obj = read_db.get(AgentRun, run_id, populate_existing=True)
+            requester = read_db.get(Member, requester_id, populate_existing=True)
+            if (
+                not run_obj or not requester or not requester.active
+                or requester.tenant_id != tenant_id or requester.department != department
+            ):
+                return {"error": "requester_access_revoked"}
+            return definition.prepare(read_db, services, run_obj, requester, payload)
+
+        return _with_read_db(_run_prepare)
 
     def approval_gate(state: WorkflowState):
         return {"approved": interrupt({"proposal_hash": payload_hash(state["proposal"])}) == "approve"}
 
     def execute(state: WorkflowState):
-        db.refresh(requester)
-        reviewer = db.get(Member, approval.decided_by, populate_existing=True) if approval else None
-        if (
-            not approval or approval.decision != "approve"
-            or utc_time(approval.expires_at) <= utcnow()
-            or payload_hash(state["proposal"]) != approval.proposal_hash
-            or not requester.active or requester.tenant_id != run.tenant_id
-            or requester.department != run.department
-            or not reviewer or not may_review(reviewer, run)
-        ):
-            return {"error": "approval_invalid"}
-        existing = db.get(ToolExecution, (run.id, tool.key))
-        if existing and existing.status == "succeeded":
-            if existing.payload_hash != approval.proposal_hash or existing.tool_version != tool.version:
-                raise RuntimeError("Stored receipt does not match approved action")
-            return {"result": existing.receipt}
+        proposal_dict = state["proposal"]
+        expected_hash = payload_hash(proposal_dict)
+        is_auto = bool(state.get("auto_approved"))
+
+        def _verify_and_check_existing(read_db):
+            run_obj = read_db.get(AgentRun, run_id, populate_existing=True)
+            requester = read_db.get(Member, requester_id, populate_existing=True)
+            if (
+                not run_obj or not requester or not requester.active
+                or requester.tenant_id != tenant_id or requester.department != department
+            ):
+                return ("error", "approval_invalid")
+
+            if is_auto:
+                policy = evaluate_policy(definition, services.settings, proposal_dict)
+                if policy.require_approval:
+                    return ("error", "approval_invalid")
+                expected_approval_hash = expected_hash
+            else:
+                approval = read_db.scalar(select(Approval).where(
+                    Approval.run_id == run_id, Approval.action_key == tool.key,
+                ))
+                reviewer = (
+                    read_db.get(Member, approval.decided_by, populate_existing=True)
+                    if approval and approval.decided_by else None
+                )
+                if (
+                    not approval or approval.decision != "approve"
+                    or utc_time(approval.expires_at) <= utcnow()
+                    or expected_hash != approval.proposal_hash
+                    or not reviewer or not may_review(reviewer, run_obj)
+                ):
+                    return ("error", "approval_invalid")
+                expected_approval_hash = approval.proposal_hash
+
+            existing = read_db.get(ToolExecution, (run_id, tool.key))
+            if existing and existing.status == "succeeded":
+                if existing.payload_hash != expected_approval_hash or existing.tool_version != tool.version:
+                    raise TerminalWorkflowError(
+                        "Stored receipt does not match approved action",
+                        code="receipt_mismatch",
+                        needs_reconciliation=True,
+                    )
+                return ("cached", existing.receipt)
+            return ("execute", expected_approval_hash)
+
+        verdict, detail = _with_read_db(_verify_and_check_existing)
+        if verdict == "error":
+            return {"error": detail}
+        if verdict == "cached":
+            return {"result": detail}
+
+        expected_approval_hash = detail
         with operation(f"tool_{tool.key}"):
-            receipt = tool.execute(
-                services, run.tenant_id, run.id, tool.schema.model_validate(state["proposal"]),
+            try:
+                receipt = tool.execute(
+                    services, tenant_id, run_id, tool.schema.model_validate(proposal_dict),
+                )
+            except TerminalSandboxError as error:
+                is_conflict = "bound to a different proposal" in str(error)
+                raise TerminalWorkflowError(
+                    str(error),
+                    code="connector_conflict" if is_conflict else "connector_rejected",
+                    needs_reconciliation=is_conflict,
+                ) from error
+            except httpx.HTTPStatusError as error:
+                if 400 <= error.response.status_code < 500 and error.response.status_code != 429:
+                    raise TerminalWorkflowError(
+                        f"Connector rejected request ({error.response.status_code})",
+                        code="connector_rejected",
+                        needs_reconciliation=False,
+                    ) from error
+                raise
+        if receipt.get("payload_hash") != expected_approval_hash or not receipt.get(tool.receipt_field):
+            raise TerminalWorkflowError(
+                "Invalid connector receipt",
+                code="invalid_connector_receipt",
+                needs_reconciliation=True,
             )
-        if receipt.get("payload_hash") != approval.proposal_hash or not receipt.get(tool.receipt_field):
-            raise RuntimeError("Invalid connector receipt")
         return {"result": {tool.receipt_field: receipt[tool.receipt_field]}}
+
+    def after_prepare(state: WorkflowState):
+        if state.get("error"):
+            return END
+        if state.get("auto_approved"):
+            return tool.key
+        return "approval"
 
     workflow = StateGraph(WorkflowState)
     workflow.add_node("prepare", prepare)
@@ -82,47 +202,177 @@ def advance_workflow(db, run: AgentRun, services):
     # The purchase node retains its name so deployed v1 checkpoints are resumable.
     workflow.add_node(tool.key, execute)
     workflow.add_edge(START, "prepare")
-    workflow.add_conditional_edges("prepare", lambda state: END if state.get("error") else "approval")
+    workflow.add_conditional_edges("prepare", after_prepare)
     workflow.add_conditional_edges("approval", lambda state: tool.key if state["approved"] else END)
     workflow.add_edge(tool.key, END)
     graph = workflow.compile(checkpointer=services.checkpointer)
-    config = {"configurable": {"thread_id": f"{run.tenant_id}:{run.id}"}, "recursion_limit": 8}
+    config = {"configurable": {"thread_id": f"{tenant_id}:{run_id}"}, "recursion_limit": 8}
     snapshot = graph.get_state(config)
     suspended = any(task.interrupts for task in snapshot.tasks)
     if not snapshot.values:
-        state = graph.invoke({"request": run.request}, config, durability="sync")
-    elif suspended and approval and approval.decision:
-        state = graph.invoke(Command(resume=approval.decision), config, durability="sync")
-    elif snapshot.next and not suspended:
-        state = graph.invoke(None, config, durability="sync")
-    else:
-        state = snapshot.values
+        return graph.invoke({"request": run_snapshot["request"]}, config, durability="sync")
+    if suspended and approval_decision:
+        return graph.invoke(Command(resume=approval_decision), config, durability="sync")
+    if snapshot.next and not suspended:
+        return graph.invoke(None, config, durability="sync")
+    return snapshot.values
 
+
+def apply_workflow_state(db, run: AgentRun, services, state: dict):
+    definition = REGISTRY[(run.workflow_id, run.workflow_version)]
+    tool = definition.tool
+    approval = db.scalar(select(Approval).where(
+        Approval.run_id == run.id, Approval.action_key == tool.key,
+    ))
+    now = utcnow()
     run.knowledge_versions = state.get("knowledge_versions", [])
+    if "analysis" in state and state["analysis"] is not None:
+        run.analysis = state["analysis"]
+    if proposal := state.get("proposal"):
+        run.proposal = proposal
+
     if error := state.get("error"):
-        run.status = "denied" if error in {"approval_invalid", "tenant_provider_policy"} else "failed"
-        run.result = {"code": error}
+        run.status = "denied" if error in {"approval_invalid", "tenant_provider_policy", "requester_access_revoked"} else "failed"
+        result: dict = {"code": error}
+        if detail := state.get("error_detail"):
+            result["detail"] = detail
+        if meta := state.get("error_meta"):
+            result["meta"] = meta
+        run.result = result
+        run.updated_at = now
         audit(db, run, error)
+        _record_run_metric(run.workflow_id, run.status)
     elif state.get("result"):
         run.status = "succeeded"
         run.result = state["result"]
-        if not db.get(ToolExecution, (run.id, tool.key)):
-            db.add(ToolExecution(
-                run_id=run.id, action_key=tool.key, tool_version=tool.version, execution_key=run.id,
-                payload_hash=approval.proposal_hash, status="succeeded", receipt=state["result"],
-            ))
+        run.updated_at = now
+        expected_hash = approval.proposal_hash if approval else payload_hash(state["proposal"])
+        _upsert_tool_execution(
+            db, run.id, tool.key, tool.version, expected_hash, "succeeded", receipt=state["result"],
+        )
+        if state.get("auto_approved"):
+            audit(db, run, "approval_auto_approved")
         audit(db, run, f"{tool.key}_created")
+        _record_run_metric(run.workflow_id, "succeeded")
     elif state.get("approved") is False:
         run.status = "rejected"
+        run.updated_at = now
         audit(db, run, "workflow_rejected")
+        _record_run_metric(run.workflow_id, "rejected")
     elif proposal := state.get("proposal"):
         run.proposal = proposal
         run.status = "pending_approval"
+        run.updated_at = now
         if approval is None:
             db.add(Approval(
                 run_id=run.id, action_key=tool.key, proposal_hash=payload_hash(proposal),
-                expires_at=utcnow() + timedelta(seconds=services.settings.approval_ttl_seconds),
+                expires_at=now + timedelta(seconds=services.settings.approval_ttl_seconds),
             ))
             audit(db, run, "approval_requested")
+            _record_run_metric(run.workflow_id, "pending_approval")
     else:
         raise RuntimeError("Workflow finished without a result or an approval checkpoint")
+
+    span = get_current_span()
+    span.set_attribute("agent.workflow_id", run.workflow_id)
+    span.set_attribute("agent.run_id", run.id)
+    span.set_attribute("agent.status", run.status)
+
+
+def advance_workflow(db, run: AgentRun, services):
+    definition = REGISTRY.get((run.workflow_id, run.workflow_version))
+    if not definition or run.workflow_id not in services.settings.enabled_workflows:
+        run.status = "denied"
+        run.result = {"code": "workflow_unavailable", "detail": "Quy trình này hiện không được bật."}
+        run.updated_at = utcnow()
+        audit(db, run, "workflow_unavailable")
+        _record_run_metric(run.workflow_id, "denied")
+        return
+    requester = db.get(Member, run.requester_id, populate_existing=True)
+    if (
+        not requester or not requester.active
+        or requester.tenant_id != run.tenant_id or requester.department != run.department
+    ):
+        run.status = "denied"
+        run.result = {"code": "requester_access_revoked", "detail": "Quyền truy cập của người yêu cầu đã bị thu hồi."}
+        run.updated_at = utcnow()
+        audit(db, run, "requester_access_revoked")
+        _record_run_metric(run.workflow_id, "denied")
+        return
+    approval = db.scalar(select(Approval).where(
+        Approval.run_id == run.id, Approval.action_key == definition.tool.key,
+    ))
+    if (
+        run.status == "pending_approval"
+        and approval is not None
+        and not approval.decision
+        and utc_time(approval.expires_at) <= utcnow()
+    ):
+        run.status = "expired"
+        run.updated_at = utcnow()
+        audit(db, run, "approval_expired")
+        _record_run_metric(run.workflow_id, "expired")
+        return
+    run_snapshot = {
+        "id": run.id,
+        "tenant_id": run.tenant_id,
+        "requester_id": run.requester_id,
+        "department": run.department,
+        "request": run.request,
+        "workflow_id": run.workflow_id,
+        "workflow_version": run.workflow_version,
+        "workflow_input": run.workflow_input,
+    }
+    state = _build_and_invoke_graph(
+        services,
+        run_snapshot,
+        approval.decision if approval else None,
+        shared_db=db,
+    )
+    apply_workflow_state(db, run, services, state)
+
+
+def reconcile_run(db, run: AgentRun, services, actor_id: str) -> AgentRun:
+    definition = REGISTRY.get((run.workflow_id, run.workflow_version))
+    if not definition:
+        raise TerminalWorkflowError("Workflow definition not found", code="workflow_unavailable")
+    tool = definition.tool
+    approval = db.scalar(select(Approval).where(
+        Approval.run_id == run.id, Approval.action_key == tool.key,
+    ))
+    existing = db.get(ToolExecution, (run.id, tool.key))
+    expected_hash = (
+        (approval.proposal_hash if approval else None)
+        or (existing.payload_hash if existing else None)
+        or (payload_hash(run.proposal) if run.proposal else None)
+    )
+    if not expected_hash:
+        raise TerminalWorkflowError("Cannot reconcile run without proposal hash", code="missing_proposal_hash")
+
+    with operation(f"reconcile_{tool.key}"):
+        receipt = services.sandbox.lookup_receipt(tool.key, run.tenant_id, run.id, expected_hash)
+
+    now = utcnow()
+    if receipt and receipt.get(tool.receipt_field):
+        result_payload = {tool.receipt_field: receipt[tool.receipt_field]}
+        run.status = "succeeded"
+        run.result = result_payload
+        run.updated_at = now
+        _upsert_tool_execution(
+            db, run.id, tool.key, tool.version, expected_hash, "succeeded", receipt=result_payload,
+        )
+        audit(db, run, "reconciled_succeeded", actor_id)
+        _record_run_metric(run.workflow_id, "succeeded")
+    else:
+        run.status = "failed"
+        run.result = {
+            "code": "reconciled_not_found",
+            "detail": "Đã đối soát với hệ thống đích: không tìm thấy đơn/ticket được tạo.",
+        }
+        run.updated_at = now
+        _upsert_tool_execution(
+            db, run.id, tool.key, tool.version, expected_hash, "failed", receipt=None,
+        )
+        audit(db, run, "reconciled_not_found", actor_id)
+        _record_run_metric(run.workflow_id, "failed")
+    return run

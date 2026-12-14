@@ -114,8 +114,10 @@ export function App() {
       .finally(() => setReady(true));
   }, []);
 
+  const canApprove = Boolean(profile?.features.agent && (profile.can_approve ?? profile.role === "manager"));
+
   useEffect(() => {
-    if (!profile?.features.agent || profile.role !== "manager") return;
+    if (!canApprove) return;
     const refresh = () => {
       if (document.visibilityState === "visible") {
         void api<unknown[]>("/v1/approvals")
@@ -130,7 +132,7 @@ export function App() {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [profile]);
+  }, [canApprove]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -148,10 +150,10 @@ export function App() {
     return NAV_ITEMS.filter(
       (item) =>
         (item.id === "agent" || item.id === "approval" ? profile.features.agent : profile.features.rag) &&
-        (item.id !== "approval" || profile.role === "manager") &&
+        (item.id !== "approval" || canApprove) &&
         (item.id !== "eval" || profile.role === "operator"),
     );
-  }, [profile]);
+  }, [profile, canApprove]);
 
   const commandItems = useMemo<CommandItem[]>(() => {
     const navCommands: CommandItem[] = visibleNav.map((item) => {
@@ -411,7 +413,7 @@ export function App() {
           {tab === "docs" && <DocumentsPage currentMemberId={profile.id} />}
           {profile.features.agent && (
             <div hidden={tab !== "agent"}>
-              <AgentPage />
+              <AgentPage profile={profile} />
             </div>
           )}
           {tab === "approval" && <ApprovalsPage onCountChange={setPendingApprovals} />}

@@ -7,10 +7,12 @@ from threading import Event, Thread
 from opentelemetry import context, propagate
 from sqlalchemy import and_, or_, select, update
 
-from ragent.agent.jobs import mark_workflow_failed, workflow
+from ragent.agent.jobs import mark_workflow_failed, workflow, workflow_detached
+from ragent.agent.sandbox import TerminalSandboxError
+from ragent.agent.workflows import TerminalWorkflowError
 from ragent.ingestion.documents import InvalidDocument
 from ragent.ingestion.jobs import delete_document, ingest, ingest_detached, mark_ingest_failed
-from ragent.models import DocumentVersion, Job, utc_time, utcnow
+from ragent.models import AgentRun, DocumentVersion, Job, utc_time, utcnow
 from ragent.observability import JOB_FAILURES, operation
 from ragent.rag.jobs import evaluate, mark_evaluation_failed
 
@@ -115,6 +117,49 @@ def _run_detached_ingest(services, job_id: str, tenant_id: str, target_id: str, 
         context.detach(token)
 
 
+def _run_detached_workflow(
+    services,
+    job_id: str,
+    tenant_id: str,
+    target_id: str,
+    attempts: int,
+    trace_context: dict,
+    queue_wait_ms: float,
+    job_kind: str,
+):
+    token = context.attach(propagate.extract(trace_context))
+    try:
+        with operation(f"job_{job_kind}") as span, _lease_heartbeat(services, job_id, attempts):
+            span.set_attribute("job.target_id", target_id)
+            span.set_attribute("job.attempt", attempts)
+            span.set_attribute("job.queue_wait_ms", queue_wait_ms)
+            workflow_detached(services, job_id, tenant_id, target_id, attempts)
+    except Exception as error:
+        error_text = _format_job_error(error)
+        terminal = isinstance(error, (TerminalWorkflowError, TerminalSandboxError)) or attempts >= MAX_ATTEMPTS
+        with services.sessions.begin() as db:
+            job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
+            if job and job.status == "running" and job.attempts == attempts:
+                job.error = error_text
+                job.locked_until = None
+                if terminal:
+                    job.status = "failed"
+                    JOB_FAILURES.labels(job.kind).inc()
+                    mark_workflow_failed(db, job, error=error)
+                else:
+                    job.status = "queued"
+                    job.available_at = utcnow() + timedelta(seconds=2 ** attempts + random.random())
+                    run = db.scalar(select(AgentRun).where(
+                        AgentRun.id == target_id, AgentRun.tenant_id == tenant_id,
+                    ).with_for_update())
+                    if run and run.status == "running":
+                        run.status = "queued"
+                        run.updated_at = utcnow()
+        logger.warning("job_kind=%s attempt=%s terminal=%s error=%s", job_kind, attempts, terminal, error_text)
+    finally:
+        context.detach(token)
+
+
 def enabled_job_kinds(settings) -> list[str]:
     allowed = []
     if settings.rag_enabled:
@@ -132,7 +177,8 @@ def process_one(services, kinds: list[str] | None = None) -> bool:
     if not active_kinds:
         return False
 
-    detached = None
+    detached_ingest = None
+    detached_workflow = None
     with services.sessions.begin() as db:
         now = utcnow()
         job = db.scalar(
@@ -150,9 +196,22 @@ def process_one(services, kinds: list[str] | None = None) -> bool:
             version = db.get(DocumentVersion, job.target_id)
             if version and version.status == "queued":
                 version.status = "processing"
-            detached = (
+            detached_ingest = (
                 job.id, job.tenant_id, job.target_id, job.attempts,
                 dict(job.trace_context or {}), queue_wait_ms,
+            )
+        elif job.kind in {"workflow", "purchase"}:
+            job.status = "running"
+            job.locked_until = now + timedelta(seconds=services.settings.job_lease_seconds)
+            run = db.scalar(select(AgentRun).where(
+                AgentRun.id == job.target_id, AgentRun.tenant_id == job.tenant_id,
+            ).with_for_update())
+            if run and run.status == "queued":
+                run.status = "running"
+                run.updated_at = now
+            detached_workflow = (
+                job.id, job.tenant_id, job.target_id, job.attempts,
+                dict(job.trace_context or {}), queue_wait_ms, job.kind,
             )
         else:
             token = context.attach(propagate.extract(job.trace_context))
@@ -177,6 +236,8 @@ def process_one(services, kinds: list[str] | None = None) -> bool:
             finally:
                 context.detach(token)
 
-    if detached is not None:
-        _run_detached_ingest(services, *detached)
+    if detached_ingest is not None:
+        _run_detached_ingest(services, *detached_ingest)
+    elif detached_workflow is not None:
+        _run_detached_workflow(services, *detached_workflow)
     return True

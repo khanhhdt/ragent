@@ -192,6 +192,31 @@ class Proposal(PurchaseSpec):
 class ApprovalRequest(BaseModel):
     decision: Literal["approve", "reject"]
     proposal_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    comment: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def clean_comment(self):
+        if self.comment is not None:
+            cleaned = self.comment.strip()
+            self.comment = cleaned or None
+        return self
+
+
+class AgentRouteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: Text
+
+
+class CatalogItem(BaseModel):
+    sku: SKU
+    name: str
+    on_hand: int = Field(ge=0)
+    unit_price_cents: int = Field(gt=0)
+    currency: Literal["USD"]
+
+
+TicketCategory = Literal["network", "hardware", "software", "access", "other"]
+TicketPriority = Literal["low", "medium", "high", "urgent"]
 
 
 class EvaluationRequest(BaseModel):
