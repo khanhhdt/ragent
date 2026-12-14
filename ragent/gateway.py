@@ -379,7 +379,9 @@ class APIGateway:
             '{"status":"insufficient_evidence","answer":"","citations":[]} if the evidence does not answer the question. '
             "Each citation must use the exact source_id from evidence and its quote MUST be a single "
             "continuous verbatim substring copied character-for-character from that source's text "
-            '(no "..." ellipsis, no paraphrasing, no omissions).'
+            '(no "..." ellipsis, no paraphrasing, no omissions). Always quote the exact sentence or '
+            "table row containing the specific fact, number, date, or entity used in the answer "
+            "rather than only a document title, section heading, or table column header."
         )
         evidence = []
         for chunk in chunks:
