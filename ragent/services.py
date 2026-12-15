@@ -6,6 +6,7 @@ from ragent.db import sessions
 from ragent.gateway import APIGateway, FakeGateway
 from ragent.indexes import BGEEmbedder, E5Embedder, FakeEmbedder, HTTPReranker, OpenVINOBGEEmbedder, Reranker, SearchIndexes
 from ragent.rag.retrieval import RAG
+from ragent.agent.connectors import build_connectors
 from ragent.agent.sandbox import SandboxClient
 from ragent.storage import S3Storage
 
@@ -21,6 +22,7 @@ class Services:
     rag: RAG | None
     sandbox: Any
     checkpointer: Any = None
+    connectors: Any = None
 
 
 def configure(settings: Settings) -> Services:
@@ -51,9 +53,11 @@ def configure(settings: Settings) -> Services:
                 backend=settings.model_backend, num_requests=settings.openvino_infer_streams,
             )
         rag = RAG(indexes, embedder, gateway, settings, reranker)
+    sandbox = SandboxClient(settings) if settings.agent_enabled else None
+    connectors = build_connectors(settings, sandbox) if settings.agent_enabled else None
     return Services(
         settings,
         sessions(settings.database_url, pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow),
         storage, indexes, embedder, gateway,
-        rag, SandboxClient(settings) if settings.agent_enabled else None,
+        rag, sandbox, connectors=connectors,
     )

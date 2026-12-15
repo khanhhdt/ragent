@@ -71,6 +71,17 @@ class Settings(BaseSettings):
     llm_output_usd_per_million: float = Field(0, ge=0)
     sandbox_url: str = "http://localhost:8001"
     sandbox_token: SecretStr = SecretStr("local-sandbox-token")
+    erp_connector_url: str = ""
+    erp_connector_token: SecretStr = SecretStr("")
+    itsm_connector_url: str = ""
+    itsm_connector_token: SecretStr = SecretStr("")
+    hrm_connector_url: str = ""
+    hrm_connector_token: SecretStr = SecretStr("")
+    iam_connector_url: str = ""
+    iam_connector_token: SecretStr = SecretStr("")
+    agent_webhook_url: str = ""
+    agent_webhook_secret: SecretStr = SecretStr("")
+    agent_sla_warning_seconds: int = Field(7200, ge=60)
     enabled_workflows: list[str] = Field(default_factory=lambda: [
         "purchase",
         "it-ticket",

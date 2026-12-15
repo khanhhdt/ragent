@@ -9,7 +9,9 @@ from ragent.agent.execution import (
     advance_workflow,
     apply_workflow_state,
     audit,
+    latest_approval,
 )
+from ragent.agent.notifications import enqueue_notification
 from ragent.agent.workflows import REGISTRY, TerminalWorkflowError, is_workflow_enabled
 from ragent.models import AgentRun, Approval, Job, Member, utc_time, utcnow
 
@@ -66,9 +68,7 @@ def workflow_detached(services, job_id: str, tenant_id: str, target_id: str, att
             job.locked_until = None
             return
 
-        approval = db.scalar(select(Approval).where(
-            Approval.run_id == run.id, Approval.action_key == definition.tool.key,
-        ))
+        approval = latest_approval(db, run.id, definition.tool.key)
         if (
             run.status == "pending_approval"
             and approval is not None
@@ -83,7 +83,9 @@ def workflow_detached(services, job_id: str, tenant_id: str, target_id: str, att
             job.locked_until = None
             return
 
-        approval_decision = approval.decision if approval else None
+        approval_decision = (
+            approval.decision if (approval and approval.decision in {"approve", "reject"}) else None
+        )
         run_snapshot = {
             "id": run.id,
             "tenant_id": run.tenant_id,
@@ -124,7 +126,7 @@ def workflow_detached(services, job_id: str, tenant_id: str, target_id: str, att
         job.locked_until = None
 
 
-def mark_workflow_failed(db, job: Job, error: Exception | None = None):
+def mark_workflow_failed(db, job: Job, error: Exception | None = None, *, settings=None):
     run = db.scalar(select(AgentRun).where(
         AgentRun.id == job.target_id, AgentRun.tenant_id == job.tenant_id,
     ).with_for_update())
@@ -149,9 +151,7 @@ def mark_workflow_failed(db, job: Job, error: Exception | None = None):
     if run.status == "needs_reconciliation":
         definition = REGISTRY.get((run.workflow_id, run.workflow_version))
         if definition:
-            approval = db.scalar(select(Approval).where(
-                Approval.run_id == run.id, Approval.action_key == definition.tool.key,
-            ))
+            approval = latest_approval(db, run.id, definition.tool.key)
             if approval:
                 _upsert_tool_execution(
                     db,
@@ -162,5 +162,13 @@ def mark_workflow_failed(db, job: Job, error: Exception | None = None):
                     run.status,
                     receipt=None,
                 )
-    audit(db, run, run.status)
+        enqueue_notification(
+            db,
+            run,
+            "needs_reconciliation",
+            {"result": run.result},
+            recipient_role="admin",
+            settings=settings,
+        )
+    audit(db, run, run.status, details={"code": (run.result or {}).get("code")})
     _record_run_metric(run.workflow_id, run.status)

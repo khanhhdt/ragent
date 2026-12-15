@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -7,14 +7,17 @@ import {
   FileText,
   History,
   MessageSquareText,
+  Paperclip,
   Receipt,
   RefreshCcw,
+  Send,
   ShieldAlert,
   Sparkles,
+  Upload,
   UserRound,
 } from "lucide-react";
 import { openSource } from "@/lib/api";
-import type { Run } from "@/lib/types";
+import type { AttachmentItem, Run } from "@/lib/types";
 import {
   accessLevelLabels,
   auditActionLabels,
@@ -32,8 +35,17 @@ import {
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/empty";
 import { useToast } from "@/components/ui/toast";
+
+const ATTACHMENT_KIND_LABELS: Record<string, string> = {
+  receipt: "Hóa đơn / Chứng từ",
+  nda: "Thỏa thuận NDA",
+  quote: "Báo giá",
+  medical_note: "Giấy khám bệnh",
+  supporting: "Tài liệu bổ sung",
+};
 
 const priorityVariants: Record<string, "secondary" | "info" | "warning" | "destructive"> = {
   low: "secondary",
@@ -62,6 +74,12 @@ export function RunDetailsCard({
   canReconcile = false,
   reconciling = false,
   onReconcile,
+  canUploadAttachment = false,
+  uploadingAttachment = false,
+  onUploadAttachment,
+  canResubmit = false,
+  resubmitting = false,
+  onResubmit,
 }: {
   run: Run;
   children?: ReactNode;
@@ -71,15 +89,49 @@ export function RunDetailsCard({
   canReconcile?: boolean;
   reconciling?: boolean;
   onReconcile?: () => void;
+  canUploadAttachment?: boolean;
+  uploadingAttachment?: boolean;
+  onUploadAttachment?: (file: File, kind: AttachmentItem["kind"]) => void;
+  canResubmit?: boolean;
+  resubmitting?: boolean;
+  onResubmit?: (updatedRequest: string) => void;
 }) {
   const proposal = run.proposal;
   const analysis = run.analysis;
   const toast = useToast();
+  const [attachmentKind, setAttachmentKind] = useState<AttachmentItem["kind"]>(
+    run.workflow_id === "expense-claim"
+      ? "receipt"
+      : run.workflow_id === "vendor-contract"
+        ? "nda"
+        : "supporting",
+  );
+  const [resubmitText, setResubmitText] = useState(run.request);
 
-  const showCancel = canCancel && onCancel && (run.status === "queued" || run.status === "pending_approval");
+  useEffect(() => {
+    setResubmitText(run.request);
+    setAttachmentKind(
+      run.workflow_id === "expense-claim"
+        ? "receipt"
+        : run.workflow_id === "vendor-contract"
+          ? "nda"
+          : "supporting",
+    );
+  }, [run.id, run.request, run.workflow_id]);
+
+  const showCancel =
+    canCancel &&
+    onCancel &&
+    (run.status === "queued" || run.status === "pending_approval" || run.status === "changes_requested");
   const showReconcile = canReconcile && onReconcile && run.status === "needs_reconciliation";
+  const showUpload =
+    canUploadAttachment &&
+    onUploadAttachment &&
+    (run.status === "queued" || run.status === "pending_approval" || run.status === "changes_requested");
+  const showResubmit = canResubmit && onResubmit && run.status === "changes_requested";
   const receipts = RECEIPT_FIELDS.filter(({ key }) => Boolean(run.result?.[key]));
   const hasErrorResult = Boolean(run.result?.code || run.result?.error || run.result?.detail);
+  const approvalSteps = analysis?.policy?.approval_steps || [];
 
   return (
     <Card className="overflow-hidden">
@@ -387,8 +439,16 @@ export function RunDetailsCard({
               Chính sách duyệt: {policyReasonLabels[analysis.policy.reason] || analysis.policy.reason}
             </span>
             {analysis.policy.require_approval && (
-              <Badge variant={analysis.policy.approver_role === "admin" ? "warning" : "outline"} className="text-[11px]">
-                Cấp duyệt: {analysis.policy.approver_role}
+              <Badge
+                variant={(run.approval?.required_role || analysis.policy.approver_role) === "admin" ? "warning" : "outline"}
+                className="text-[11px]"
+              >
+                Cấp duyệt: {run.approval?.required_role || analysis.policy.approver_role}
+              </Badge>
+            )}
+            {approvalSteps.length > 1 && (
+              <Badge variant="info" className="text-[11px]">
+                Duyệt {approvalSteps.length} cấp ({approvalSteps.join(" → ")})
               </Badge>
             )}
           </div>
@@ -499,12 +559,108 @@ export function RunDetailsCard({
           </div>
         )}
 
+        {((run.attachments && run.attachments.length > 0) || showUpload) && (
+          <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <Paperclip className="h-3.5 w-3.5" />
+                Chứng từ / Tài liệu đính kèm ({run.attachments?.length || 0})
+              </span>
+              {showUpload && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={attachmentKind}
+                    onChange={(e) => setAttachmentKind(e.target.value)}
+                    className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                  >
+                    {Object.entries(ATTACHMENT_KIND_LABELS).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted">
+                    {uploadingAttachment ? <Spinner /> : <Upload className="h-3.5 w-3.5" />}
+                    Đính kèm file
+                    <input
+                      type="file"
+                      className="hidden"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.docx,.csv,.xlsx"
+                      disabled={uploadingAttachment}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file && onUploadAttachment) {
+                          onUploadAttachment(file, attachmentKind);
+                        }
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+            {run.attachments && run.attachments.length > 0 && (
+              <div className="grid gap-1.5 sm:grid-cols-2">
+                {run.attachments.map((att) => (
+                  <button
+                    key={att.id}
+                    type="button"
+                    onClick={() =>
+                      void openSource(att.url, att.filename, null).catch((err) =>
+                        toast.error(errorMessage(err)),
+                      )
+                    }
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-background/70 px-2.5 py-1.5 text-left text-xs transition-colors hover:border-primary/40 hover:bg-background"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Badge variant="outline" className="text-[10px]">
+                        {ATTACHMENT_KIND_LABELS[att.kind] || att.kind}
+                      </Badge>
+                      <span className="truncate font-medium text-foreground">{att.filename}</span>
+                    </span>
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {showResubmit && (
+          <div className="space-y-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3.5">
+            <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+              Người duyệt yêu cầu bổ sung thông tin — hãy chỉnh sửa mô tả (hoặc đính kèm chứng từ ở trên) rồi gửi lại:
+            </p>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                value={resubmitText}
+                maxLength={2000}
+                onChange={(e) => setResubmitText(e.target.value)}
+                placeholder="Cập nhật mô tả yêu cầu…"
+                className="h-9 flex-1 bg-background text-xs"
+              />
+              <Button
+                size="sm"
+                disabled={resubmitting || !resubmitText.trim()}
+                onClick={() => onResubmit?.(resubmitText.trim())}
+              >
+                {resubmitting ? <Spinner /> : <Send className="h-3.5 w-3.5" />}
+                Gửi duyệt lại
+              </Button>
+            </div>
+          </div>
+        )}
+
         {run.approval?.decision && (
           <div className="space-y-1 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <MessageSquareText className="h-3.5 w-3.5 text-primary" />
-                {run.approval.decision === "approve" ? "Đã phê duyệt" : "Đã từ chối"}
+                {run.approval.decision === "approve"
+                  ? "Đã phê duyệt"
+                  : run.approval.decision === "changes_requested"
+                    ? "Đã yêu cầu bổ sung"
+                    : "Đã từ chối"}
                 {run.approval.decided_by_name ? ` bởi ${run.approval.decided_by_name}` : ""}
               </span>
               {run.approval.decided_at && (

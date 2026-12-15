@@ -5,7 +5,8 @@ from datetime import timedelta
 from sqlalchemy import delete, select, text
 
 from ragent.agent.execution import _record_run_metric, audit
-from ragent.models import AgentRun, Approval, RateLimitCounter, utc_time, utcnow
+from ragent.agent.notifications import dispatch_notifications, enqueue_notification
+from ragent.models import AgentRun, Approval, NotificationOutbox, RateLimitCounter, utc_time, utcnow
 
 logger = logging.getLogger("ragent")
 TERMINAL_RUN_STATUSES = ("succeeded", "rejected", "cancelled", "expired", "failed", "denied")
@@ -98,13 +99,71 @@ def cleanup_rate_limit_windows(services) -> int:
         return res.rowcount or 0
 
 
+def emit_sla_warnings(services) -> int:
+    now = utcnow()
+    warning_window = timedelta(seconds=services.settings.agent_sla_warning_seconds)
+    cutoff = now + warning_window
+    warned = 0
+    with services.sessions.begin() as db:
+        rows = list(db.execute(
+            select(AgentRun, Approval)
+            .join(Approval, Approval.run_id == AgentRun.id)
+            .where(
+                AgentRun.status == "pending_approval",
+                Approval.decision.is_(None),
+                Approval.expires_at > now,
+                Approval.expires_at <= cutoff,
+            )
+        ))
+        if not rows:
+            return 0
+        run_ids = [run.id for run, _ in rows]
+        existing_warnings = {
+            (n.run_id, (n.payload or {}).get("approval_id"))
+            for n in db.scalars(select(NotificationOutbox).where(
+                NotificationOutbox.run_id.in_(run_ids),
+                NotificationOutbox.event_type == "approval_sla_warning",
+            ))
+        }
+        for run, approval in rows:
+            if (run.id, approval.id) in existing_warnings:
+                continue
+            remaining_sec = int(max(0.0, (utc_time(approval.expires_at) - now).total_seconds()))
+            enqueue_notification(
+                db,
+                run,
+                "approval_sla_warning",
+                {
+                    "approval_id": approval.id,
+                    "step_order": approval.step_order,
+                    "required_role": approval.required_role,
+                    "remaining_seconds": remaining_sec,
+                },
+                recipient_role=approval.required_role,
+                settings=services.settings,
+            )
+            audit(
+                db,
+                run,
+                "approval_sla_warning",
+                details={"approval_id": approval.id, "remaining_seconds": remaining_sec},
+            )
+            warned += 1
+    return warned
+
+
 def run_housekeeping(services, *, retention_days: int | None = None) -> dict[str, int]:
     expired = expire_all_stale_approvals(services)
+    sla_warnings = emit_sla_warnings(services)
+    dispatched = dispatch_notifications(services)
     revoked_jit = revoke_expired_jit_access(services)
     pruned_checkpoints = prune_old_checkpoints(services, retention_days=retention_days)
     cleaned_windows = cleanup_rate_limit_windows(services)
     summary = {
         "expired_approvals": expired,
+        "sla_warnings": sla_warnings,
+        "notifications_sent": dispatched["sent"],
+        "notifications_failed": dispatched["failed"],
         "revoked_jit_grants": revoked_jit,
         "pruned_checkpoints": pruned_checkpoints,
         "cleaned_rate_limit_windows": cleaned_windows,

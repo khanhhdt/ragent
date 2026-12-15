@@ -190,7 +190,7 @@ class Proposal(PurchaseSpec):
 
 
 class ApprovalRequest(BaseModel):
-    decision: Literal["approve", "reject"]
+    decision: Literal["approve", "reject", "request_changes"]
     proposal_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     comment: str | None = Field(default=None, max_length=500)
 
@@ -200,6 +200,21 @@ class ApprovalRequest(BaseModel):
             cleaned = self.comment.strip()
             self.comment = cleaned or None
         return self
+
+
+class ResubmitRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: Text
+
+
+class DelegationCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    delegate_id: UUID
+    workflow_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,63}$")
+    duration_hours: int = Field(default=72, ge=1, le=720)
+
+
+AttachmentKind = Literal["receipt", "nda", "quote", "supporting"]
 
 
 class AgentRouteRequest(BaseModel):
@@ -315,6 +330,7 @@ class WorkflowPolicyUpdate(BaseModel):
     escalation_threshold_vnd: int | None = Field(default=None, ge=0, le=50_000_000_000)
     extended_leave_days: int | None = Field(default=None, ge=1, le=30)
     max_jit_days: int | None = Field(default=None, ge=1, le=90)
+    require_two_step_approval: bool = False
 
 
 class EvaluationRequest(BaseModel):

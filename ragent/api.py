@@ -16,7 +16,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from ragent.agent.routes import create_router as create_agent_router
-from ragent.agent.workflows import approver_roles
+from ragent.agent.workflows import approver_roles, has_active_delegation
 from ragent.config import Settings
 from ragent.gateway import GatewayUnavailable
 from ragent.ingestion.routes import create_router as create_ingestion_router
@@ -136,11 +136,13 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         return Response(payload, headers={"Content-Type": CONTENT_TYPE_LATEST})
 
     @app.get("/v1/me")
-    def me(member: Actor):
+    def me(db: DB, member: Actor):
         return {
             "id": member.id, "tenant_id": member.tenant_id, "role": member.role,
             "department": member.department, "model": services.gateway.model,
-            "can_approve": settings.agent_enabled and member.role in approver_roles(settings),
+            "can_approve": settings.agent_enabled and (
+                member.role in approver_roles(settings) or has_active_delegation(db, member)
+            ),
             "features": {"rag": settings.rag_enabled, "agent": settings.agent_enabled},
         }
 

@@ -281,7 +281,32 @@ export type AuditEventItem = {
   action: string;
   actor_id?: string | null;
   actor_name?: string | null;
+  details?: Record<string, unknown> | null;
   created_at: string;
+};
+
+export type AttachmentItem = {
+  id: string;
+  kind: "receipt" | "nda" | "quote" | "medical_note" | "supporting" | string;
+  filename: string;
+  media_type: string;
+  size_bytes: number;
+  url: string;
+  created_at: string;
+};
+
+export type ApprovalItem = {
+  id: string;
+  proposal_hash: string;
+  action_key?: string;
+  step_order?: number;
+  required_role?: string;
+  expires_at?: string;
+  decision: string | null;
+  decided_by?: string | null;
+  decided_by_name?: string | null;
+  decided_at?: string | null;
+  comment?: string | null;
 };
 
 export type GroundedHint = {
@@ -317,6 +342,7 @@ export type RunAnalysis = {
     require_approval: boolean;
     approver_role: string;
     reason: string;
+    approval_steps?: string[];
   };
 };
 
@@ -335,17 +361,9 @@ export type Run = {
   } | null;
   proposal: AnyProposal | null;
   analysis?: RunAnalysis | null;
-  approval: {
-    id: string;
-    proposal_hash: string;
-    action_key?: string;
-    expires_at?: string;
-    decision: string | null;
-    decided_by?: string | null;
-    decided_by_name?: string | null;
-    decided_at?: string | null;
-    comment?: string | null;
-  } | null;
+  approval: ApprovalItem | null;
+  approval_history?: ApprovalItem[];
+  attachments?: AttachmentItem[];
   tool_execution?: {
     action_key: string;
     status: string;

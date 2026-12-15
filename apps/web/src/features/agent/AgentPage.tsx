@@ -16,7 +16,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { api, json } from "@/lib/api";
-import type { CatalogItem, DocumentRow, Profile, Run, WorkflowOption, WorkflowRouteSuggestion } from "@/lib/types";
+import type { AttachmentItem, CatalogItem, DocumentRow, Profile, Run, WorkflowOption, WorkflowRouteSuggestion } from "@/lib/types";
 import { cn, errorMessage, formatCurrency } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -94,6 +94,8 @@ export function AgentPage({ profile }: { profile?: Profile }) {
   const [busy, setBusy] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [reconcilingId, setReconcilingId] = useState<string | null>(null);
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [resubmittingId, setResubmittingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const toast = useToast();
 
@@ -261,12 +263,46 @@ export function AgentPage({ profile }: { profile?: Profile }) {
     }
   }
 
+  async function handleUploadAttachment(runId: string, file: File, kind: AttachmentItem["kind"]) {
+    setUploadingId(runId);
+    setError("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("kind", kind);
+      await api<AttachmentItem>(`/v1/agent/runs/${runId}/attachments`, { method: "POST", body: form });
+      await loadRuns();
+      toast.success(`Đã đính kèm chứng từ "${file.name}".`);
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setUploadingId(null);
+    }
+  }
+
+  async function handleResubmit(runId: string, updatedRequest: string) {
+    setResubmittingId(runId);
+    setError("");
+    try {
+      await api<Run>(`/v1/agent/runs/${runId}/resubmit`, json("POST", { request: updatedRequest }));
+      await loadRuns();
+      toast.success("Đã gửi duyệt lại yêu cầu.");
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setResubmittingId(null);
+    }
+  }
+
   const activeWorkflow = workflows.find((wf) => wf.id === selected);
   const samplePrompts = QUICK_PROMPTS[selected] || [];
 
   const filteredRuns = useMemo(() => {
     if (statusTab === "reconciliation") return reconciliationRuns;
     if (statusTab === "all") return runs;
+    if (statusTab === "pending_approval") {
+      return runs.filter((r) => r.status === "pending_approval" || r.status === "changes_requested");
+    }
     if (statusTab === "other") {
       return runs.filter((r) =>
         ["rejected", "rejected_pending", "denied", "failed", "expired", "cancelled", "needs_reconciliation"].includes(
@@ -538,6 +574,12 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                   canReconcile={canReconcile}
                   reconciling={reconcilingId === activeRun.id}
                   onReconcile={() => void handleReconcile(activeRun.id)}
+                  canUploadAttachment={statusTab !== "reconciliation"}
+                  uploadingAttachment={uploadingId === activeRun.id}
+                  onUploadAttachment={(file, kind) => void handleUploadAttachment(activeRun.id, file, kind)}
+                  canResubmit={statusTab !== "reconciliation"}
+                  resubmitting={resubmittingId === activeRun.id}
+                  onResubmit={(updatedRequest) => void handleResubmit(activeRun.id, updatedRequest)}
                 />
               )}
             </div>

@@ -171,13 +171,15 @@ class AgentRun(Base):
 
 class Approval(Base):
     __tablename__ = "approvals"
-    __table_args__ = (UniqueConstraint("run_id", "action_key", name="uq_approvals_run_action"),)
+    __table_args__ = (UniqueConstraint("run_id", "action_key", "step_order", name="uq_approvals_run_action_step"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"))
     action_key: Mapped[str] = mapped_column(String(64), default="order")
+    step_order: Mapped[int] = mapped_column(default=1)
+    required_role: Mapped[str] = mapped_column(String(20), default="manager")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=approval_deadline)
     proposal_hash: Mapped[str] = mapped_column(String(64))
-    decision: Mapped[str | None] = mapped_column(String(12))
+    decision: Mapped[str | None] = mapped_column(String(20))
     decided_by: Mapped[str | None] = mapped_column(ForeignKey("members.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     comment: Mapped[str | None] = mapped_column(String(500))
@@ -205,6 +207,7 @@ class AuditEvent(Base):
     run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"))
     action: Mapped[str] = mapped_column(String(40))
     actor_id: Mapped[str | None] = mapped_column(String(36))
+    details: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -253,6 +256,7 @@ class WorkflowPolicy(Base):
     escalation_threshold_vnd: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     extended_leave_days: Mapped[int | None]
     max_jit_days: Mapped[int | None]
+    require_two_step_approval: Mapped[bool] = mapped_column(default=False)
     updated_by: Mapped[str | None] = mapped_column(ForeignKey("members.id"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -266,3 +270,57 @@ class RateLimitCounter(Base):
     operation: Mapped[str] = mapped_column(String(32), primary_key=True)
     window_start: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     count: Mapped[int] = mapped_column(default=1)
+
+
+class AgentAttachment(Base):
+    __tablename__ = "agent_attachments"
+    __table_args__ = (
+        Index("ix_agent_attachments_run", "run_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"))
+    uploader_id: Mapped[str] = mapped_column(ForeignKey("members.id"))
+    kind: Mapped[str] = mapped_column(String(32), default="supporting")
+    filename: Mapped[str] = mapped_column(String(255))
+    media_type: Mapped[str] = mapped_column(String(120))
+    size_bytes: Mapped[int]
+    content_hash: Mapped[str] = mapped_column(String(64))
+    object_key: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ApprovalDelegation(Base):
+    __tablename__ = "approval_delegations"
+    __table_args__ = (
+        Index("ix_approval_delegations_lookup", "tenant_id", "delegate_id", "active", "expires_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
+    delegator_id: Mapped[str] = mapped_column(ForeignKey("members.id"), index=True)
+    delegate_id: Mapped[str] = mapped_column(ForeignKey("members.id"), index=True)
+    workflow_id: Mapped[str | None] = mapped_column(String(64))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class NotificationOutbox(Base):
+    __tablename__ = "notification_outbox"
+    __table_args__ = (
+        Index("ix_notification_outbox_status", "status", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"), index=True)
+    event_type: Mapped[str] = mapped_column(String(40))
+    recipient_role: Mapped[str | None] = mapped_column(String(32))
+    recipient_id: Mapped[str | None] = mapped_column(String(36))
+    channel: Mapped[str] = mapped_column(String(24), default="log")
+    payload: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    attempts: Mapped[int] = mapped_column(default=0)
+    last_error: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

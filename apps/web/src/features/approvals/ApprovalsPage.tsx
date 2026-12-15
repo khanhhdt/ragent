@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, History, ShieldCheck, X } from "lucide-react";
+import { Check, History, RotateCcw, ShieldCheck, X } from "lucide-react";
 import { api, json } from "@/lib/api";
 import type { Run } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
@@ -58,7 +58,7 @@ export function ApprovalsPage({ onCountChange }: { onCountChange?: (count: numbe
     };
   }, [tab, load]);
 
-  async function decide(run: Run, decision: "approve" | "reject") {
+  async function decide(run: Run, decision: "approve" | "reject" | "request_changes") {
     if (!run.approval) return;
     setBusyId(run.id);
     setError("");
@@ -78,7 +78,13 @@ export function ApprovalsPage({ onCountChange }: { onCountChange?: (count: numbe
         return next;
       });
       await load(tab);
-      toast.success(decision === "approve" ? "Đã phê duyệt yêu cầu." : "Đã từ chối yêu cầu.");
+      toast.success(
+        decision === "approve"
+          ? "Đã phê duyệt yêu cầu."
+          : decision === "request_changes"
+            ? "Đã gửi yêu cầu bổ sung cho người tạo."
+            : "Đã từ chối yêu cầu.",
+      );
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -159,6 +165,13 @@ export function ApprovalsPage({ onCountChange }: { onCountChange?: (count: numbe
                     className="h-9 flex-1 text-xs"
                   />
                   <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      variant="outline"
+                      disabled={busyId === run.id}
+                      onClick={() => void decide(run, "request_changes")}
+                    >
+                      <RotateCcw className="h-4 w-4" /> Yêu cầu bổ sung
+                    </Button>
                     <Button
                       variant="outline"
                       disabled={busyId === run.id}

@@ -5,8 +5,11 @@ import httpx
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from opentelemetry.trace import get_current_span
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from ragent.agent.connectors import get_connectors
+from ragent.agent.notifications import enqueue_notification
+from ragent.agent.redaction import redact_dict
 from ragent.agent.sandbox import TerminalSandboxError, payload_hash
 from ragent.agent.workflows import (
     REGISTRY,
@@ -16,6 +19,7 @@ from ragent.agent.workflows import (
     is_workflow_enabled,
     load_workflow_policy,
     may_review,
+    run_approval_steps,
 )
 from ragent.models import AgentRun, Approval, AuditEvent, Document, DocumentGrant, Member, ToolExecution, utc_time, utcnow
 from ragent.observability import AGENT_RUNS, operation
@@ -34,8 +38,49 @@ class WorkflowState(TypedDict, total=False):
     error_meta: dict
 
 
-def audit(db, run: AgentRun, action: str, actor_id: str | None = None):
-    db.add(AuditEvent(tenant_id=run.tenant_id, run_id=run.id, action=action, actor_id=actor_id))
+def audit(db, run: AgentRun, action: str, actor_id: str | None = None, details: dict | None = None):
+    payload = redact_dict(details) if details is not None else None
+    span = get_current_span()
+    ctx = span.get_span_context() if span else None
+    if ctx and getattr(ctx, "is_valid", False) and ctx.trace_id:
+        payload = dict(payload or {})
+        payload.setdefault("trace_id", f"{ctx.trace_id:032x}")
+    db.add(AuditEvent(
+        tenant_id=run.tenant_id,
+        run_id=run.id,
+        action=action,
+        actor_id=actor_id,
+        details=payload,
+    ))
+
+
+def latest_approval(db, run_id: str, action_key: str) -> Approval | None:
+    return db.scalar(
+        select(Approval)
+        .where(Approval.run_id == run_id, Approval.action_key == action_key)
+        .order_by(Approval.step_order.desc())
+    )
+
+
+def approval_chain_position(db, run_id: str, action_key: str, step_order: int) -> int:
+    last_reset = db.scalar(
+        select(func.max(Approval.step_order)).where(
+            Approval.run_id == run_id,
+            Approval.action_key == action_key,
+            Approval.step_order < step_order,
+            Approval.decision == "changes_requested",
+        )
+    ) or 0
+    return int(db.scalar(
+        select(func.count())
+        .select_from(Approval)
+        .where(
+            Approval.run_id == run_id,
+            Approval.action_key == action_key,
+            Approval.step_order > last_reset,
+            Approval.step_order <= step_order,
+        )
+    ) or 0)
 
 
 def _record_run_metric(workflow_id: str, status: str):
@@ -91,8 +136,12 @@ def _build_and_invoke_graph(
             return fn(read_db)
 
     def prepare(state: WorkflowState):
+        raw_input = {
+            k: v for k, v in (run_snapshot["workflow_input"] or {}).items()
+            if not str(k).startswith("_")
+        }
         payload = definition.input_schema.model_validate(
-            run_snapshot["workflow_input"] or {"request": state["request"]}
+            raw_input or {"request": state["request"]}
         )
 
         def _run_prepare(read_db):
@@ -131,18 +180,22 @@ def _build_and_invoke_graph(
                     return ("error", "approval_invalid")
                 expected_approval_hash = expected_hash
             else:
-                approval = read_db.scalar(select(Approval).where(
-                    Approval.run_id == run_id, Approval.action_key == tool.key,
-                ))
+                approval = latest_approval(read_db, run_id, tool.key)
                 reviewer = (
                     read_db.get(Member, approval.decided_by, populate_existing=True)
                     if approval and approval.decided_by else None
+                )
+                steps = run_approval_steps(run_obj)
+                chain_pos = (
+                    approval_chain_position(read_db, run_id, tool.key, approval.step_order)
+                    if approval else 0
                 )
                 if (
                     not approval or approval.decision != "approve"
                     or utc_time(approval.expires_at) <= utcnow()
                     or expected_hash != approval.proposal_hash
-                    or not reviewer or not may_review(reviewer, run_obj)
+                    or not reviewer or not may_review(reviewer, run_obj, db=read_db, approval=approval)
+                    or (steps and chain_pos < len(steps))
                 ):
                     return ("error", "approval_invalid")
                 expected_approval_hash = approval.proposal_hash
@@ -210,7 +263,9 @@ def _build_and_invoke_graph(
     workflow.add_conditional_edges("approval", lambda state: tool.key if state["approved"] else END)
     workflow.add_edge(tool.key, END)
     graph = workflow.compile(checkpointer=services.checkpointer)
-    config = {"configurable": {"thread_id": f"{tenant_id}:{run_id}"}, "recursion_limit": 8}
+    revision = int((run_snapshot.get("workflow_input") or {}).get("_revision") or 0)
+    thread_id = f"{tenant_id}:{run_id}" if revision == 0 else f"{tenant_id}:{run_id}:r{revision}"
+    config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 8}
     snapshot = graph.get_state(config)
     suspended = any(task.interrupts for task in snapshot.tasks)
     if not snapshot.values:
@@ -225,9 +280,7 @@ def _build_and_invoke_graph(
 def apply_workflow_state(db, run: AgentRun, services, state: dict):
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
     tool = definition.tool
-    approval = db.scalar(select(Approval).where(
-        Approval.run_id == run.id, Approval.action_key == tool.key,
-    ))
+    approval = latest_approval(db, run.id, tool.key)
     now = utcnow()
     run.knowledge_versions = state.get("knowledge_versions", [])
     if "analysis" in state and state["analysis"] is not None:
@@ -244,7 +297,7 @@ def apply_workflow_state(db, run: AgentRun, services, state: dict):
             result["meta"] = meta
         run.result = result
         run.updated_at = now
-        audit(db, run, error)
+        audit(db, run, error, details={"code": error})
         _record_run_metric(run.workflow_id, run.status)
     elif state.get("result"):
         run.status = "succeeded"
@@ -256,7 +309,15 @@ def apply_workflow_state(db, run: AgentRun, services, state: dict):
         )
         if state.get("auto_approved"):
             audit(db, run, "approval_auto_approved")
-        audit(db, run, f"{tool.key}_created")
+        audit(db, run, f"{tool.key}_created", details={"receipt": state["result"]})
+        enqueue_notification(
+            db,
+            run,
+            "run_succeeded",
+            {"receipt": state["result"]},
+            recipient_id=run.requester_id,
+            settings=services.settings,
+        )
         _record_run_metric(run.workflow_id, "succeeded")
     elif state.get("approved") is False:
         run.status = "rejected"
@@ -267,14 +328,34 @@ def apply_workflow_state(db, run: AgentRun, services, state: dict):
         run.proposal = proposal
         run.status = "pending_approval"
         run.updated_at = now
-        if approval is None:
+        if approval is None or approval.decision == "changes_requested":
             tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
             ttl = effective_approval_ttl(services.settings, tenant_policy)
+            steps = run_approval_steps(run)
+            first_role = steps[0] if steps else definition.approver_role
+            next_step = (approval.step_order + 1) if approval else 1
             db.add(Approval(
-                run_id=run.id, action_key=tool.key, proposal_hash=payload_hash(proposal),
+                run_id=run.id,
+                action_key=tool.key,
+                step_order=next_step,
+                required_role=first_role,
+                proposal_hash=payload_hash(proposal),
                 expires_at=now + timedelta(seconds=ttl),
             ))
-            audit(db, run, "approval_requested")
+            audit(
+                db,
+                run,
+                "approval_requested",
+                details={"step_order": next_step, "required_role": first_role, "total_steps": len(steps) or 1},
+            )
+            enqueue_notification(
+                db,
+                run,
+                "approval_requested",
+                {"step_order": next_step, "required_role": first_role, "total_steps": len(steps) or 1},
+                recipient_role=first_role,
+                settings=services.settings,
+            )
             _record_run_metric(run.workflow_id, "pending_approval")
     else:
         raise RuntimeError("Workflow finished without a result or an approval checkpoint")
@@ -305,9 +386,7 @@ def advance_workflow(db, run: AgentRun, services):
         audit(db, run, "requester_access_revoked")
         _record_run_metric(run.workflow_id, "denied")
         return
-    approval = db.scalar(select(Approval).where(
-        Approval.run_id == run.id, Approval.action_key == definition.tool.key,
-    ))
+    approval = latest_approval(db, run.id, definition.tool.key)
     if (
         run.status == "pending_approval"
         and approval is not None
@@ -329,10 +408,13 @@ def advance_workflow(db, run: AgentRun, services):
         "workflow_version": run.workflow_version,
         "workflow_input": run.workflow_input,
     }
+    resume_decision = (
+        approval.decision if (approval and approval.decision in {"approve", "reject"}) else None
+    )
     state = _build_and_invoke_graph(
         services,
         run_snapshot,
-        approval.decision if approval else None,
+        resume_decision,
         shared_db=db,
     )
     apply_workflow_state(db, run, services, state)
@@ -343,9 +425,7 @@ def reconcile_run(db, run: AgentRun, services, actor_id: str) -> AgentRun:
     if not definition:
         raise TerminalWorkflowError("Workflow definition not found", code="workflow_unavailable")
     tool = definition.tool
-    approval = db.scalar(select(Approval).where(
-        Approval.run_id == run.id, Approval.action_key == tool.key,
-    ))
+    approval = latest_approval(db, run.id, tool.key)
     existing = db.get(ToolExecution, (run.id, tool.key))
     expected_hash = (
         (approval.proposal_hash if approval else None)
@@ -373,7 +453,7 @@ def reconcile_run(db, run: AgentRun, services, actor_id: str) -> AgentRun:
             else:
                 receipt = None
         else:
-            receipt = services.sandbox.lookup_receipt(tool.key, run.tenant_id, run.id, expected_hash)
+            receipt = get_connectors(services).lookup_receipt(tool.key, run.tenant_id, run.id, expected_hash)
 
     now = utcnow()
     if receipt and receipt.get(tool.receipt_field):

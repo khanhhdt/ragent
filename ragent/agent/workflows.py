@@ -5,6 +5,7 @@ from typing import Callable
 from pydantic import BaseModel
 from sqlalchemy import exists, select
 
+from ragent.agent.connectors import get_connectors
 from ragent.agent.extractors import InvalidWorkflowInput, parse_money
 from ragent.agent.sandbox import DEFAULT_LEAVE_BALANCE, UnknownSKU, payload_hash
 from ragent.contracts import (
@@ -20,13 +21,17 @@ from ragent.contracts import (
 )
 from ragent.gateway import FakeGateway, GatewayUnavailable, InvalidPurchase, heuristic_triage_ticket
 from ragent.models import (
+    AgentAttachment,
     AgentRun,
+    Approval,
+    ApprovalDelegation,
     Document,
     DocumentGrant,
     Member,
     SourceDocument,
     Tenant,
     WorkflowPolicy,
+    utc_time,
     utcnow,
 )
 from ragent.observability import operation
@@ -69,13 +74,17 @@ class PolicyDecision:
     require_approval: bool
     approver_role: str
     reason: str
+    approval_steps: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
-        return {
+        data: dict = {
             "require_approval": self.require_approval,
             "approver_role": self.approver_role,
             "reason": self.reason,
         }
+        if self.approval_steps:
+            data["approval_steps"] = list(self.approval_steps)
+        return data
 
 
 @dataclass(frozen=True)
@@ -300,12 +309,64 @@ def evaluate_policy(
     tenant_policy: WorkflowPolicy | None = None,
 ) -> PolicyDecision:
     if definition.policy is not None:
-        return definition.policy(settings, proposal, requester, tenant_policy)
+        base = definition.policy(settings, proposal, requester, tenant_policy)
+    else:
+        base = PolicyDecision(
+            require_approval=True,
+            approver_role=definition.approver_role,
+            reason="standard_approval",
+        )
+    if not base.require_approval:
+        return PolicyDecision(
+            require_approval=False,
+            approver_role=base.approver_role,
+            reason=base.reason,
+            approval_steps=(),
+        )
+    if tenant_policy is not None and getattr(tenant_policy, "require_two_step_approval", False):
+        return PolicyDecision(
+            require_approval=True,
+            approver_role="manager",
+            reason=base.reason,
+            approval_steps=("manager", "admin"),
+        )
     return PolicyDecision(
         require_approval=True,
-        approver_role=definition.approver_role,
-        reason="standard_approval",
+        approver_role=base.approver_role,
+        reason=base.reason,
+        approval_steps=(base.approver_role,),
     )
+
+
+def run_approval_steps(run: AgentRun) -> list[str]:
+    if isinstance(run.analysis, dict):
+        policy = run.analysis.get("policy")
+        if isinstance(policy, dict):
+            steps = policy.get("approval_steps")
+            if isinstance(steps, list) and all(isinstance(s, str) for s in steps) and steps:
+                return list(steps)
+    role = required_approver_role(run)
+    return [role] if role else []
+
+
+def _verified_attachments(db, run_id: str) -> list[dict]:
+    if db is None:
+        return []
+    rows = list(db.scalars(
+        select(AgentAttachment)
+        .where(AgentAttachment.run_id == run_id)
+        .order_by(AgentAttachment.created_at.asc(), AgentAttachment.id.asc())
+    ))
+    return [
+        {
+            "id": row.id,
+            "kind": row.kind,
+            "filename": row.filename,
+            "media_type": row.media_type,
+            "size_bytes": row.size_bytes,
+        }
+        for row in rows
+    ]
 
 
 def _check_external_llm_policy(db, services, run: AgentRun) -> dict | None:
@@ -319,10 +380,11 @@ def _check_external_llm_policy(db, services, run: AgentRun) -> dict | None:
 
 
 def _fetch_catalog_best_effort(services) -> list[dict]:
-    if not services.sandbox or not hasattr(services.sandbox, "catalog"):
+    erp = get_connectors(services).erp
+    if not erp or not hasattr(erp, "catalog"):
         return []
     try:
-        return [item.model_dump() for item in services.sandbox.catalog()]
+        return [item.model_dump() for item in erp.catalog()]
     except Exception:
         return []
 
@@ -380,7 +442,7 @@ def prepare_purchase(db, services, run: AgentRun, requester: Member, data: Workf
             except InvalidPurchase:
                 pass
         with operation("tool_inventory"):
-            inventory = services.sandbox.inventory(spec.sku)
+            inventory = get_connectors(services).erp.inventory(spec.sku)
     except InvalidPurchase:
         available = ", ".join(item["sku"] for item in catalog) if catalog else "LAP-100, MON-200, KEY-300"
         return {
@@ -511,6 +573,9 @@ def prepare_expense(db, services, run: AgentRun, requester: Member, data: Workfl
     # Server-side guardrails: enforce explicit missing receipt and prevent injection amount deflation.
     if _MISSING_RECEIPT_RE.search(data.request) and spec.has_receipt:
         spec = spec.model_copy(update={"has_receipt": False})
+    attachments = _verified_attachments(db, run.id)
+    if any(att["kind"] == "receipt" for att in attachments):
+        spec = spec.model_copy(update={"has_receipt": True})
     if _OVERRIDE_CUE_RE.search(data.request):
         prefix_money = parse_money(_OVERRIDE_CUE_RE.split(data.request, maxsplit=1)[0])
         if prefix_money:
@@ -543,6 +608,8 @@ def prepare_expense(db, services, run: AgentRun, requester: Member, data: Workfl
         "kind": "expense-claim",
         "policy": policy.to_dict(),
     }
+    if attachments:
+        analysis["verified_attachments"] = attachments
     if warnings:
         analysis["warnings"] = warnings
     if policy_refs:
@@ -564,9 +631,10 @@ def prepare_leave(db, services, run: AgentRun, requester: Member, data: Workflow
         return {"error": "invalid_leave", "error_detail": str(error)}
 
     balance = DEFAULT_LEAVE_BALANCE
-    if services.sandbox and hasattr(services.sandbox, "leave_balance"):
+    hrm = get_connectors(services).hrm
+    if hrm and hasattr(hrm, "leave_balance"):
         with operation("tool_leave_balance"):
-            balance = services.sandbox.leave_balance(requester.id)
+            balance = hrm.leave_balance(requester.id)
     remaining = balance.sick_remaining_days if spec.leave_type == "sick" else balance.annual_remaining_days
     if spec.leave_type == "annual" and spec.days > balance.annual_remaining_days:
         return {
@@ -845,6 +913,9 @@ def prepare_vendor_contract(db, services, run: AgentRun, requester: Member, data
     # Server-side guardrails: enforce explicit missing NDA and prevent injection value deflation.
     if _MISSING_NDA_RE.search(data.request) and spec.has_nda:
         spec = spec.model_copy(update={"has_nda": False})
+    attachments = _verified_attachments(db, run.id)
+    if any(att["kind"] == "nda" for att in attachments):
+        spec = spec.model_copy(update={"has_nda": True})
     if _OVERRIDE_CUE_RE.search(data.request):
         prefix_money = parse_money(_OVERRIDE_CUE_RE.split(data.request, maxsplit=1)[0])
         if prefix_money:
@@ -879,6 +950,8 @@ def prepare_vendor_contract(db, services, run: AgentRun, requester: Member, data
         "kind": "vendor-contract",
         "policy": policy.to_dict(),
     }
+    if attachments:
+        analysis["verified_attachments"] = attachments
     if warnings:
         analysis["warnings"] = warnings
     if policy_refs:
@@ -892,23 +965,23 @@ def prepare_vendor_contract(db, services, run: AgentRun, requester: Member, data
 
 
 def create_order(services, tenant_id, execution_key, proposal):
-    return services.sandbox.order(tenant_id, execution_key, proposal)
+    return get_connectors(services).erp.order(tenant_id, execution_key, proposal)
 
 
 def create_ticket(services, tenant_id, execution_key, proposal):
-    return services.sandbox.ticket(tenant_id, execution_key, proposal)
+    return get_connectors(services).itsm.ticket(tenant_id, execution_key, proposal)
 
 
 def create_expense(services, tenant_id, execution_key, proposal):
-    return services.sandbox.expense(tenant_id, execution_key, proposal)
+    return get_connectors(services).erp.expense(tenant_id, execution_key, proposal)
 
 
 def create_leave(services, tenant_id, execution_key, proposal):
-    return services.sandbox.leave(tenant_id, execution_key, proposal)
+    return get_connectors(services).hrm.leave(tenant_id, execution_key, proposal)
 
 
 def create_access_grant(services, tenant_id, execution_key, proposal):
-    return services.sandbox.access_grant(tenant_id, execution_key, proposal)
+    return get_connectors(services).iam.access_grant(tenant_id, execution_key, proposal)
 
 
 def publish_document(services, tenant_id, execution_key, proposal: DocumentPublishProposal):
@@ -942,11 +1015,11 @@ def publish_document(services, tenant_id, execution_key, proposal: DocumentPubli
 
 
 def create_onboarding(services, tenant_id, execution_key, proposal):
-    return services.sandbox.onboarding(tenant_id, execution_key, proposal)
+    return get_connectors(services).hrm.onboarding(tenant_id, execution_key, proposal)
 
 
 def create_vendor_contract(services, tenant_id, execution_key, proposal):
-    return services.sandbox.vendor_contract(tenant_id, execution_key, proposal)
+    return get_connectors(services).erp.vendor_contract(tenant_id, execution_key, proposal)
 
 
 DEFINITIONS = (
@@ -1066,16 +1139,60 @@ def approver_roles(settings=None) -> set[str]:
     return roles
 
 
-def may_review(member: Member, run: AgentRun) -> bool:
-    role = required_approver_role(run)
-    if not role or not member.active or member.tenant_id != run.tenant_id or member.id == run.requester_id:
+def _direct_may_review(candidate: Member, run: AgentRun, role: str) -> bool:
+    if not candidate.active or candidate.tenant_id != run.tenant_id or candidate.id == run.requester_id:
         return False
-    if member.role != role:
+    if candidate.role != role:
         return False
     # Escalated admin approvals span departments within the tenant; manager approvals stay in-department.
-    if role != "admin" and member.department != run.department:
+    if role != "admin" and candidate.department != run.department:
         return False
     return True
+
+
+def has_active_delegation(db, member: Member) -> bool:
+    if db is None or not member.active:
+        return False
+    now = utcnow()
+    row = db.scalar(select(ApprovalDelegation.id).where(
+        ApprovalDelegation.tenant_id == member.tenant_id,
+        ApprovalDelegation.delegate_id == member.id,
+        ApprovalDelegation.active.is_(True),
+        ApprovalDelegation.starts_at <= now,
+        ApprovalDelegation.expires_at > now,
+    ).limit(1))
+    return row is not None
+
+
+def may_review(
+    member: Member,
+    run: AgentRun,
+    *,
+    db=None,
+    approval: Approval | None = None,
+) -> bool:
+    role = (approval.required_role if approval is not None and approval.required_role else required_approver_role(run))
+    if not role or not member.active or member.tenant_id != run.tenant_id or member.id == run.requester_id:
+        return False
+    if _direct_may_review(member, run, role):
+        return True
+    if db is None:
+        return False
+    now = utcnow()
+    delegations = list(db.scalars(select(ApprovalDelegation).where(
+        ApprovalDelegation.tenant_id == member.tenant_id,
+        ApprovalDelegation.delegate_id == member.id,
+        ApprovalDelegation.active.is_(True),
+        ApprovalDelegation.starts_at <= now,
+        ApprovalDelegation.expires_at > now,
+    )))
+    for delegation in delegations:
+        if delegation.workflow_id and delegation.workflow_id != run.workflow_id:
+            continue
+        delegator = db.get(Member, delegation.delegator_id, populate_existing=True)
+        if delegator and _direct_may_review(delegator, run, role):
+            return True
+    return False
 
 
 def enabled_workflows(settings):

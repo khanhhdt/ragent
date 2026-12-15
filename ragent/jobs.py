@@ -145,7 +145,7 @@ def _run_detached_workflow(
                 if terminal:
                     job.status = "failed"
                     JOB_FAILURES.labels(job.kind).inc()
-                    mark_workflow_failed(db, job, error=error)
+                    mark_workflow_failed(db, job, error=error, settings=services.settings)
                 else:
                     job.status = "queued"
                     job.available_at = utcnow() + timedelta(seconds=2 ** attempts + random.random())

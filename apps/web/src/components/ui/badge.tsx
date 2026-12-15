@@ -38,6 +38,7 @@ const statusToVariant: Record<string, BadgeVariant> = {
   processing: "info",
   queued: "warning",
   pending_approval: "warning",
+  changes_requested: "warning",
   needs_reconciliation: "warning",
   archived: "secondary",
   superseded: "secondary",
