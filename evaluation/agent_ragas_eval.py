@@ -52,6 +52,15 @@ def _format_agent_outcome_summary(trace: dict[str, Any]) -> str:
         parts.append(f"Triage classification: category={analysis.get('category')}, priority={analysis.get('priority')}.")
     if analysis.get("suggested_steps"):
         parts.append(f"Grounded troubleshooting steps: {'; '.join(analysis['suggested_steps'])}.")
+    ref_titles: list[str] = []
+    for field in ("grounded_hints", "policy_references"):
+        for item in (analysis.get(field) or []):
+            if isinstance(item, dict) and item.get("title") and item["title"] not in ref_titles:
+                ref_titles.append(item["title"])
+    if ref_titles:
+        parts.append(f"Retrieved policy/knowledge documents: {', '.join(ref_titles)}.")
+    else:
+        parts.append("Retrieved policy/knowledge documents: none.")
     if trace.get("proposal"):
         parts.append(f"Extracted proposal: {json.dumps(trace['proposal'], ensure_ascii=False)}.")
     return "\n".join(parts)
@@ -78,17 +87,20 @@ def run_agent_ragas_evaluation(
     from ragas.run_config import RunConfig
 
     extra_body: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": enable_thinking}}
-    chat_model = ChatOpenAI(
-        model=llm_model,
-        base_url=llm_base_url.rstrip("/"),
-        api_key=llm_api_key or "not-needed",
-        temperature=0.0,
-        max_tokens=1024,
-        timeout=timeout,
-        max_retries=2,
-        extra_body=extra_body,
-    )
-    judge_llm = LangchainLLMWrapper(chat_model, bypass_temperature=True)
+
+    def _make_judge_llm():
+        chat_model = ChatOpenAI(
+            model=llm_model,
+            base_url=llm_base_url.rstrip("/"),
+            api_key=llm_api_key or "not-needed",
+            temperature=0.0,
+            max_tokens=1024,
+            timeout=timeout,
+            max_retries=2,
+            extra_body=extra_body,
+        )
+        return LangchainLLMWrapper(chat_model, bypass_temperature=True)
+
     run_config = RunConfig(timeout=timeout, max_retries=2, max_wait=15, max_workers=max_workers)
 
     # Track A: Grounded IT Triage (Faithfulness + ResponseRelevancy)
@@ -110,12 +122,13 @@ def run_agent_ragas_evaluation(
 
     triage_summary: dict[str, Any] = {"cases": 0, "faithfulness": None, "response_relevancy": None, "per_case": []}
     if triage_samples:
+        triage_judge = _make_judge_llm()
         judge_embeddings = LangchainEmbeddingsWrapper(LocalOpenVINOBGEEmbeddings(embedding_model_path))
         triage_result = evaluate(
             dataset=EvaluationDataset(samples=triage_samples),
             metrics=[
-                Faithfulness(llm=judge_llm),
-                ResponseRelevancy(llm=judge_llm, embeddings=judge_embeddings, strictness=1),
+                Faithfulness(llm=triage_judge),
+                ResponseRelevancy(llm=triage_judge, embeddings=judge_embeddings, strictness=1),
             ],
             run_config=run_config,
             raise_exceptions=False,
@@ -154,9 +167,10 @@ def run_agent_ragas_evaluation(
 
     goal_summary: dict[str, Any] = {"cases": 0, "agent_goal_accuracy": None, "by_workflow": {}, "failures": []}
     if goal_samples:
+        goal_judge = _make_judge_llm()
         goal_result = evaluate(
             dataset=EvaluationDataset(samples=goal_samples),
-            metrics=[AgentGoalAccuracyWithReference(llm=judge_llm)],
+            metrics=[AgentGoalAccuracyWithReference(llm=goal_judge)],
             run_config=run_config,
             raise_exceptions=False,
             show_progress=False,

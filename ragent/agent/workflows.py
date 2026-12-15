@@ -590,7 +590,7 @@ def prepare_expense(db, services, run: AgentRun, requester: Member, data: Workfl
     tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
     policy = evaluate_policy(definition, services.settings, proposal, requester, tenant_policy)
     knowledge_versions, policy_refs = _retrieve_policy_references(
-        db, services, requester, f"quy chế chi tiêu hạn mức công tác phí expense policy {spec.category} {data.request}",
+        db, services, requester, f"{data.request} expense policy {spec.category}",
     )
     esc_vnd = (
         tenant_policy.escalation_threshold_vnd
