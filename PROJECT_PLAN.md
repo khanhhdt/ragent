@@ -58,10 +58,8 @@ Lõi chung cung cấp xác thực, phân quyền, truy xuất, thực thi workfl
 
 ### 4.4. AI Agent Runtime
 
-**Lõi Agent Runtime** quản lý registry workflow và công cụ, schema đầu vào và đầu ra, checkpoint, audit, timeout và ngân sách thực thi. Mỗi lần chạy gắn với một phiên bản workflow bất biến để tiếp tục đúng quy trình sau khi gián đoạn.
-
-**Mô-đun nghiệp vụ** đăng ký các bước, quy tắc nghiệp vụ, nhóm duyệt và connector. Quản trị viên kích hoạt các workflow và công cụ được phép trong bản cài đặt. Runtime thực thi chính sách và kiểm tra quyền ở phía server.
-
+- Lõi Agent Runtime quản lý registry workflow và công cụ, schema đầu vào và đầu ra, checkpoint, audit, timeout và ngân sách thực thi. Mỗi lần chạy gắn với một phiên bản workflow bất biến để tiếp tục đúng quy trình sau khi gián đoạn.
+- Mô-đun nghiệp vụ đăng ký các bước, quy tắc nghiệp vụ, nhóm duyệt và connector. Quản trị viên kích hoạt các workflow và công cụ được phép trong bản cài đặt. Runtime thực thi chính sách và kiểm tra quyền ở phía server.
 - Phê duyệt theo từng hành động có tác động. Bản duyệt gắn với phiên bản workflow, nội dung hành động và thời hạn. Thay đổi nội dung yêu cầu duyệt lại. Kiểm tra lại quyền và hiệu lực ngay trước khi thực thi.
 - Mỗi hành động ghi có khóa idempotency ổn định. Khi mất phản hồi, đối soát theo khóa hoặc mã từ hệ thống đích trước khi quyết định thử lại. Connector thiếu cơ chế đối soát đưa ca chưa rõ kết quả sang xử lý thủ công.
 - Bản tham chiếu **mua hàng** kiểm tra tồn kho, lập đề xuất, xin duyệt và tạo đơn sandbox. Bản tham chiếu **ticket IT** xác thực yêu cầu và tạo ticket qua connector riêng. Cấu hình phối hợp cho phép tra cứu hướng dẫn IT theo quyền người yêu cầu trước khi lập ticket.

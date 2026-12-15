@@ -9,6 +9,7 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from prometheus_client import make_wsgi_app
 from psycopg_pool import ConnectionPool
 
+from ragent.agent.housekeeping import run_housekeeping
 from ragent.config import Settings
 from ragent.jobs import enabled_job_kinds, process_one
 from ragent.observability import setup_tracing
@@ -46,33 +47,74 @@ def start_worker_http_server(stop: Event, port: int = 9101):
     return server
 
 
+def _poll_loop(services, stop: Event, active_kinds: list[str]):
+    while not stop.is_set():
+        try:
+            if not process_one(services, active_kinds):
+                stop.wait(0.5)
+        except Exception as error:
+            logging.warning("worker_poll_error=%s", type(error).__name__)
+            stop.wait(2)
+
+
+def _housekeeping_loop(services, stop: Event, interval_seconds: int):
+    while not stop.wait(interval_seconds):
+        try:
+            run_housekeeping(services)
+        except Exception as error:
+            logging.warning("worker_housekeeping_error=%s", type(error).__name__)
+
+
 def main():
     settings = Settings()
     services = configure(settings)
     setup_tracing(settings.otel_endpoint, "ragent-worker")
     active_kinds = enabled_job_kinds(settings)
-    logging.info("worker_started kinds=%s", active_kinds)
+    concurrency = settings.worker_concurrency
+    logging.info("worker_started kinds=%s concurrency=%s", active_kinds, concurrency)
     stop = Event()
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: stop.set())
     http_server = start_worker_http_server(stop, 9101)
     url = settings.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
-    needs_checkpointer = settings.agent_enabled and bool({"purchase", "workflow"} & set(active_kinds))
+    handles_agent = settings.agent_enabled and bool({"purchase", "workflow"} & set(active_kinds))
     pool_context = (
-        ConnectionPool(url, min_size=1, max_size=4, kwargs={"autocommit": True})
-        if needs_checkpointer else nullcontext()
+        ConnectionPool(url, min_size=1, max_size=max(4, concurrency + 2), kwargs={"autocommit": True})
+        if handles_agent else nullcontext()
     )
     try:
         with pool_context as pool:
             if pool:
                 services.checkpointer = PostgresSaver(pool)
-            while not stop.is_set():
-                try:
-                    if not process_one(services):
-                        stop.wait(.5)
-                except Exception as error:
-                    logging.warning("worker_poll_error=%s", type(error).__name__)
-                    stop.wait(2)
+            housekeeper = None
+            if handles_agent:
+                housekeeper = Thread(
+                    target=_housekeeping_loop,
+                    args=(services, stop, settings.housekeeping_interval_seconds),
+                    name="agent-housekeeping",
+                    daemon=True,
+                )
+                housekeeper.start()
+            if concurrency <= 1:
+                _poll_loop(services, stop, active_kinds)
+            else:
+                workers = [
+                    Thread(
+                        target=_poll_loop,
+                        args=(services, stop, active_kinds),
+                        name=f"worker-slot-{idx + 1}",
+                        daemon=True,
+                    )
+                    for idx in range(concurrency)
+                ]
+                for thread in workers:
+                    thread.start()
+                while not stop.is_set():
+                    stop.wait(0.5)
+                for thread in workers:
+                    thread.join(timeout=30.0)
+            if housekeeper is not None:
+                housekeeper.join(timeout=5.0)
     finally:
         http_server.shutdown()
         http_server.server_close()

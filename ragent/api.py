@@ -1,7 +1,7 @@
 from collections import defaultdict
 from collections.abc import Iterator
 from threading import Lock
-from time import monotonic
+from time import monotonic, time as wall_time
 from typing import Annotated
 
 import httpx
@@ -11,6 +11,8 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from ragent.agent.routes import create_router as create_agent_router
@@ -18,7 +20,7 @@ from ragent.agent.workflows import approver_roles
 from ragent.config import Settings
 from ragent.gateway import GatewayUnavailable
 from ragent.ingestion.routes import create_router as create_ingestion_router
-from ragent.models import Job, Member, utcnow
+from ragent.models import Job, Member, RateLimitCounter, utcnow
 from ragent.observability import HTTP_REQUESTS, operation, setup_tracing
 from ragent.rag.retrieval import ProviderForbidden, RetrievalUnavailable
 from ragent.rag.routes import create_router as create_rag_router
@@ -50,6 +52,24 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     Actor = Annotated[Member, Depends(identity)]
 
     def throttle(member: Member, operation_name: str, limit: int):
+        if settings.rate_limit_backend == "db":
+            window_start = int(wall_time() // 60)
+            with services.sessions.begin() as rl_db:
+                insert = pg_insert if rl_db.bind.dialect.name == "postgresql" else sqlite_insert
+                stmt = insert(RateLimitCounter).values(
+                    member_id=member.id,
+                    operation=operation_name,
+                    window_start=window_start,
+                    count=1,
+                ).on_conflict_do_update(
+                    index_elements=["member_id", "operation", "window_start"],
+                    set_={"count": RateLimitCounter.count + 1},
+                ).returning(RateLimitCounter.count)
+                current_count = rl_db.scalar(stmt)
+            if current_count is not None and current_count > limit:
+                raise HTTPException(429, "Rate limit exceeded", headers={"Retry-After": "60"})
+            return
+
         nonlocal window
         with rate_lock:
             current = int(monotonic() // 60)

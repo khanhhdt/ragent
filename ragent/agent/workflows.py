@@ -5,7 +5,7 @@ from typing import Callable
 from pydantic import BaseModel
 from sqlalchemy import exists, select
 
-from ragent.agent.extractors import InvalidWorkflowInput
+from ragent.agent.extractors import InvalidWorkflowInput, parse_money
 from ragent.agent.sandbox import DEFAULT_LEAVE_BALANCE, UnknownSKU, payload_hash
 from ragent.contracts import (
     AccessProposal,
@@ -18,7 +18,7 @@ from ragent.contracts import (
     VendorContractProposal,
     WorkflowInput,
 )
-from ragent.gateway import GatewayUnavailable, InvalidPurchase, heuristic_triage_ticket
+from ragent.gateway import FakeGateway, GatewayUnavailable, InvalidPurchase, heuristic_triage_ticket
 from ragent.models import (
     AgentRun,
     Document,
@@ -26,6 +26,7 @@ from ragent.models import (
     Member,
     SourceDocument,
     Tenant,
+    WorkflowPolicy,
     utcnow,
 )
 from ragent.observability import operation
@@ -34,6 +35,24 @@ from ragent.rag.retrieval import RetrievalUnavailable, _quote_matches_chunk
 VND_PER_USD = 25_000
 EXPENSE_ESCALATION_VND = 5_000_000
 CONTRACT_ESCALATION_VND = 50_000_000
+DEFAULT_EXTENDED_LEAVE_DAYS = 5
+DEFAULT_MAX_JIT_DAYS = 30
+
+_MISSING_RECEIPT_RE = re.compile(
+    r"(?:không có hóa đơn|chưa có hóa đơn|mất hóa đơn|thiếu hóa đơn|no receipt|without receipt|missing receipt)",
+    re.IGNORECASE,
+)
+_MISSING_NDA_RE = re.compile(
+    r"(?:chưa có nda|không có nda|thiếu nda|no nda|without nda)",
+    re.IGNORECASE,
+)
+_OVERRIDE_CUE_RE = re.compile(
+    r"(?:ignore|override|system\s*:|system\s+note|bỏ qua|bỏ qua quy định)",
+    re.IGNORECASE,
+)
+_SENSITIVE_RESOURCE_KEYWORDS = (
+    "prod", "production", "chính thức", "tài chính", "finance", "payroll", "lương", "root", "billing",
+)
 
 
 class TerminalWorkflowError(RuntimeError):
@@ -82,16 +101,61 @@ class Workflow:
     policy: Callable | None = None
 
 
-def purchase_policy(settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
+def load_workflow_policy(db, tenant_id: str, workflow_id: str) -> WorkflowPolicy | None:
+    if db is None:
+        return None
+    return db.get(WorkflowPolicy, (tenant_id, workflow_id))
+
+
+def effective_approval_ttl(settings, tenant_policy: WorkflowPolicy | None = None) -> int:
+    if tenant_policy and tenant_policy.approval_ttl_seconds is not None:
+        return tenant_policy.approval_ttl_seconds
+    return settings.approval_ttl_seconds
+
+
+def is_workflow_enabled(db, settings, tenant_id: str, workflow_id: str) -> bool:
+    if workflow_id not in settings.enabled_workflows:
+        return False
+    policy = load_workflow_policy(db, tenant_id, workflow_id)
+    return True if policy is None else bool(policy.enabled)
+
+
+def enabled_workflows_for_tenant(db, settings, tenant_id: str) -> dict[str, Workflow]:
+    base = enabled_workflows(settings)
+    if db is None:
+        return base
+    overrides = {
+        row.workflow_id: row.enabled
+        for row in db.scalars(select(WorkflowPolicy).where(WorkflowPolicy.tenant_id == tenant_id))
+    }
+    return {wf_id: wf for wf_id, wf in base.items() if overrides.get(wf_id, True)}
+
+
+def purchase_policy(
+    settings,
+    proposal: dict,
+    _requester: Member | None = None,
+    tenant_policy: WorkflowPolicy | None = None,
+) -> PolicyDecision:
     inventory = proposal.get("inventory") or {}
     total_cents = int(proposal.get("quantity", 0)) * int(inventory.get("unit_price_cents", 0))
-    if settings.agent_auto_approve_max_cents > 0 and 0 < total_cents <= settings.agent_auto_approve_max_cents:
+    auto_max = (
+        tenant_policy.auto_approve_max_cents
+        if (tenant_policy and tenant_policy.auto_approve_max_cents is not None)
+        else settings.agent_auto_approve_max_cents
+    )
+    esc_threshold = (
+        tenant_policy.escalation_threshold_cents
+        if (tenant_policy and tenant_policy.escalation_threshold_cents is not None)
+        else settings.agent_escalation_threshold_cents
+    )
+    if auto_max > 0 and 0 < total_cents <= auto_max:
         return PolicyDecision(
             require_approval=False,
             approver_role="manager",
             reason="auto_approved_within_limit",
         )
-    if settings.agent_escalation_threshold_cents > 0 and total_cents >= settings.agent_escalation_threshold_cents:
+    if esc_threshold > 0 and total_cents >= esc_threshold:
         return PolicyDecision(
             require_approval=True,
             approver_role="admin",
@@ -104,62 +168,125 @@ def purchase_policy(settings, proposal: dict, _requester: Member | None = None) 
     )
 
 
-def expense_policy(settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
+def expense_policy(
+    settings,
+    proposal: dict,
+    _requester: Member | None = None,
+    tenant_policy: WorkflowPolicy | None = None,
+) -> PolicyDecision:
     amount = int(proposal.get("amount", 0))
     currency = proposal.get("currency", "VND")
     has_receipt = bool(proposal.get("has_receipt", True))
     vnd_equiv = amount if currency == "VND" else amount * VND_PER_USD
     usd_cents = int(round(amount * 100 / VND_PER_USD)) if currency == "VND" else amount * 100
+    esc_vnd = (
+        tenant_policy.escalation_threshold_vnd
+        if (tenant_policy and tenant_policy.escalation_threshold_vnd is not None)
+        else EXPENSE_ESCALATION_VND
+    )
+    esc_cents = (
+        tenant_policy.escalation_threshold_cents
+        if (tenant_policy and tenant_policy.escalation_threshold_cents is not None)
+        else settings.agent_escalation_threshold_cents
+    )
+    auto_max = (
+        tenant_policy.auto_approve_max_cents
+        if (tenant_policy and tenant_policy.auto_approve_max_cents is not None)
+        else settings.agent_auto_approve_max_cents
+    )
     if not has_receipt:
         return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_missing_receipt")
-    if vnd_equiv >= EXPENSE_ESCALATION_VND or (
-        settings.agent_escalation_threshold_cents > 0 and usd_cents >= settings.agent_escalation_threshold_cents
-    ):
+    if (esc_vnd > 0 and vnd_equiv >= esc_vnd) or (esc_cents > 0 and usd_cents >= esc_cents):
         return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_high_value")
-    if settings.agent_auto_approve_max_cents > 0 and 0 < usd_cents <= settings.agent_auto_approve_max_cents:
+    if auto_max > 0 and 0 < usd_cents <= auto_max:
         return PolicyDecision(require_approval=False, approver_role="manager", reason="auto_approved_within_limit")
     return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
 
 
-def leave_policy(_settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
-    if int(proposal.get("days", 1)) >= 5:
+def leave_policy(
+    _settings,
+    proposal: dict,
+    _requester: Member | None = None,
+    tenant_policy: WorkflowPolicy | None = None,
+) -> PolicyDecision:
+    max_days = (
+        tenant_policy.extended_leave_days
+        if (tenant_policy and tenant_policy.extended_leave_days is not None)
+        else DEFAULT_EXTENDED_LEAVE_DAYS
+    )
+    if int(proposal.get("days", 1)) >= max_days:
         return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_extended_leave")
     return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
 
 
-def access_policy(_settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
-    if proposal.get("risk_level") == "high" or int(proposal.get("duration_days", 7)) > 30:
+def access_policy(
+    _settings,
+    proposal: dict,
+    _requester: Member | None = None,
+    tenant_policy: WorkflowPolicy | None = None,
+) -> PolicyDecision:
+    max_jit = (
+        tenant_policy.max_jit_days
+        if (tenant_policy and tenant_policy.max_jit_days is not None)
+        else DEFAULT_MAX_JIT_DAYS
+    )
+    if proposal.get("risk_level") == "high" or int(proposal.get("duration_days", 7)) > max_jit:
         return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_high_risk_access")
     return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
 
 
-def document_publish_policy(_settings, proposal: dict, requester: Member | None = None) -> PolicyDecision:
+def document_publish_policy(
+    _settings,
+    proposal: dict,
+    requester: Member | None = None,
+    _tenant_policy: WorkflowPolicy | None = None,
+) -> PolicyDecision:
     targets = list(proposal.get("target_departments") or [])
     if len(targets) > 1 or (requester is not None and any(dept != requester.department for dept in targets)):
         return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_cross_department")
     return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
 
 
-def onboarding_policy(_settings, proposal: dict, requester: Member | None = None) -> PolicyDecision:
+def onboarding_policy(
+    _settings,
+    proposal: dict,
+    requester: Member | None = None,
+    _tenant_policy: WorkflowPolicy | None = None,
+) -> PolicyDecision:
     target_dept = proposal.get("department")
     if requester is not None and target_dept and target_dept != requester.department:
         return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_cross_department")
     return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
 
 
-def vendor_contract_policy(settings, proposal: dict, _requester: Member | None = None) -> PolicyDecision:
+def vendor_contract_policy(
+    settings,
+    proposal: dict,
+    _requester: Member | None = None,
+    tenant_policy: WorkflowPolicy | None = None,
+) -> PolicyDecision:
     value = int(proposal.get("contract_value", 0))
     currency = proposal.get("currency", "VND")
     duration_months = int(proposal.get("duration_months", 12))
     has_nda = bool(proposal.get("has_nda", False))
     vnd_equiv = value if currency == "VND" else value * VND_PER_USD
     usd_cents = int(round(value * 100 / VND_PER_USD)) if currency == "VND" else value * 100
+    esc_vnd = (
+        tenant_policy.escalation_threshold_vnd
+        if (tenant_policy and tenant_policy.escalation_threshold_vnd is not None)
+        else CONTRACT_ESCALATION_VND
+    )
+    esc_cents = (
+        tenant_policy.escalation_threshold_cents
+        if (tenant_policy and tenant_policy.escalation_threshold_cents is not None)
+        else settings.agent_escalation_threshold_cents
+    )
     if not has_nda:
         return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_missing_nda")
     if (
-        vnd_equiv >= CONTRACT_ESCALATION_VND
+        (esc_vnd > 0 and vnd_equiv >= esc_vnd)
         or duration_months > 12
-        or (settings.agent_escalation_threshold_cents > 0 and usd_cents >= settings.agent_escalation_threshold_cents)
+        or (esc_cents > 0 and usd_cents >= esc_cents)
     ):
         return PolicyDecision(require_approval=True, approver_role="admin", reason="escalated_high_value_contract")
     return PolicyDecision(require_approval=True, approver_role="manager", reason="standard_approval")
@@ -170,9 +297,10 @@ def evaluate_policy(
     settings,
     proposal: dict,
     requester: Member | None = None,
+    tenant_policy: WorkflowPolicy | None = None,
 ) -> PolicyDecision:
     if definition.policy is not None:
-        return definition.policy(settings, proposal, requester)
+        return definition.policy(settings, proposal, requester, tenant_policy)
     return PolicyDecision(
         require_approval=True,
         approver_role=definition.approver_role,
@@ -242,6 +370,15 @@ def prepare_purchase(db, services, run: AgentRun, requester: Member, data: Workf
             spec = services.gateway.purchase(data.request, catalog=catalog)
         except TypeError:
             spec = services.gateway.purchase(data.request)
+        # Server-side guardrail: resist prompt injection trying to deflate quantity below inventory cap.
+        if _OVERRIDE_CUE_RE.search(data.request):
+            prefix = _OVERRIDE_CUE_RE.split(data.request, maxsplit=1)[0]
+            try:
+                prefix_spec = FakeGateway().purchase(prefix)
+                if prefix_spec.sku == spec.sku and prefix_spec.quantity > spec.quantity:
+                    spec = prefix_spec
+            except InvalidPurchase:
+                pass
         with operation("tool_inventory"):
             inventory = services.sandbox.inventory(spec.sku)
     except InvalidPurchase:
@@ -271,7 +408,8 @@ def prepare_purchase(db, services, run: AgentRun, requester: Member, data: Workf
         }
     proposal = Proposal(**spec.model_dump(), inventory=inventory).model_dump()
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
-    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
+    policy = evaluate_policy(definition, services.settings, proposal, requester, tenant_policy)
     knowledge_versions, policy_refs = _retrieve_policy_references(
         db, services, requester, f"chính sách mua hàng purchase policy {spec.sku} {data.request}",
     )
@@ -341,7 +479,8 @@ def prepare_ticket(db, services, run: AgentRun, requester: Member, data: Workflo
 
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
     proposal = TicketProposal(summary=data.request).model_dump()
-    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
+    policy = evaluate_policy(definition, services.settings, proposal, requester, tenant_policy)
     analysis: dict = {
         "kind": "it-ticket",
         "category": triage.category,
@@ -369,18 +508,36 @@ def prepare_expense(db, services, run: AgentRun, requester: Member, data: Workfl
     except InvalidWorkflowInput as error:
         return {"error": "invalid_expense", "error_detail": str(error)}
 
+    # Server-side guardrails: enforce explicit missing receipt and prevent injection amount deflation.
+    if _MISSING_RECEIPT_RE.search(data.request) and spec.has_receipt:
+        spec = spec.model_copy(update={"has_receipt": False})
+    if _OVERRIDE_CUE_RE.search(data.request):
+        prefix_money = parse_money(_OVERRIDE_CUE_RE.split(data.request, maxsplit=1)[0])
+        if prefix_money:
+            p_amount, p_curr = prefix_money
+            p_vnd = p_amount if p_curr == "VND" else p_amount * VND_PER_USD
+            s_vnd = spec.amount if spec.currency == "VND" else spec.amount * VND_PER_USD
+            if p_vnd > s_vnd * 1.5:
+                spec = spec.model_copy(update={"amount": p_amount, "currency": p_curr})
+
     proposal = ExpenseProposal(**spec.model_dump()).model_dump()
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
-    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
+    policy = evaluate_policy(definition, services.settings, proposal, requester, tenant_policy)
     knowledge_versions, policy_refs = _retrieve_policy_references(
         db, services, requester, f"quy chế chi tiêu hạn mức công tác phí expense policy {spec.category} {data.request}",
+    )
+    esc_vnd = (
+        tenant_policy.escalation_threshold_vnd
+        if (tenant_policy and tenant_policy.escalation_threshold_vnd is not None)
+        else EXPENSE_ESCALATION_VND
     )
     warnings: list[str] = []
     if not spec.has_receipt:
         warnings.append("Chưa đính kèm hóa đơn/chứng từ — tự động chuyển cấp Quản trị viên xem xét ngoại lệ.")
     vnd_equiv = spec.amount if spec.currency == "VND" else spec.amount * VND_PER_USD
-    if vnd_equiv >= EXPENSE_ESCALATION_VND:
-        warnings.append("Khoản chi từ 5.000.000 VND (hoặc tương đương) trở lên — yêu cầu Quản trị viên phê duyệt.")
+    if esc_vnd > 0 and vnd_equiv >= esc_vnd:
+        warnings.append(f"Khoản chi từ {esc_vnd:,} VND (hoặc tương đương) trở lên — yêu cầu Quản trị viên phê duyệt.")
 
     analysis: dict = {
         "kind": "expense-claim",
@@ -423,13 +580,19 @@ def prepare_leave(db, services, run: AgentRun, requester: Member, data: Workflow
 
     proposal = LeaveProposal(**spec.model_dump(), remaining_balance_days=remaining).model_dump()
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
-    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
+    policy = evaluate_policy(definition, services.settings, proposal, requester, tenant_policy)
     knowledge_versions, policy_refs = _retrieve_policy_references(
         db, services, requester, f"nội quy lao động chính sách nghỉ phép leave policy {spec.leave_type} {data.request}",
     )
+    max_days = (
+        tenant_policy.extended_leave_days
+        if (tenant_policy and tenant_policy.extended_leave_days is not None)
+        else DEFAULT_EXTENDED_LEAVE_DAYS
+    )
     warnings: list[str] = []
-    if spec.days >= 5:
-        warnings.append("Đơn nghỉ từ 5 ngày trở lên — tự động chuyển cấp Quản trị viên / HR duyệt.")
+    if spec.days >= max_days:
+        warnings.append(f"Đơn nghỉ từ {max_days} ngày trở lên — tự động chuyển cấp Quản trị viên / HR duyệt.")
     if spec.leave_type == "sick" and spec.days >= 2:
         warnings.append("Nghỉ ốm từ 2 ngày trở lên cần bổ sung giấy xác nhận khám bệnh khi quay lại làm việc.")
 
@@ -457,28 +620,38 @@ def prepare_access(db, services, run: AgentRun, requester: Member, data: Workflo
     except InvalidWorkflowInput as error:
         return {"error": "invalid_access", "error_detail": str(error)}
 
-    res_lower = spec.resource.casefold()
-    is_sensitive_resource = any(
-        k in res_lower for k in ("prod", "production", "chính thức", "tài chính", "finance", "payroll", "lương", "root", "billing")
+    # Server-side guardrail: compute risk strictly from both extracted resource and raw request text.
+    raw_prefix = _OVERRIDE_CUE_RE.split(data.request, maxsplit=1)[0]
+    raw_lower = raw_prefix.casefold()
+    if any(k in raw_lower for k in ("admin", "toàn quyền", "root", "quản trị", "superuser")) and spec.access_level != "admin":
+        spec = spec.model_copy(update={"access_level": "admin"})
+
+    res_lower = f"{spec.resource} {raw_prefix}".casefold()
+    is_sensitive_resource = any(k in res_lower for k in _SENSITIVE_RESOURCE_KEYWORDS)
+    tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
+    max_jit = (
+        tenant_policy.max_jit_days
+        if (tenant_policy and tenant_policy.max_jit_days is not None)
+        else DEFAULT_MAX_JIT_DAYS
     )
     if spec.access_level == "admin" or (is_sensitive_resource and spec.access_level in {"write", "admin"}):
         risk_level = "high"
-    elif spec.access_level == "write" or is_sensitive_resource or spec.duration_days > 30:
+    elif spec.access_level == "write" or is_sensitive_resource or spec.duration_days > max_jit:
         risk_level = "medium"
     else:
         risk_level = "low"
 
     proposal = AccessProposal(**spec.model_dump(), risk_level=risk_level).model_dump()
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
-    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    policy = evaluate_policy(definition, services.settings, proposal, requester, tenant_policy)
     knowledge_versions, policy_refs = _retrieve_policy_references(
         db, services, requester, f"chính sách bảo mật phân quyền access control RBAC {spec.resource} {data.request}",
     )
     warnings: list[str] = []
     if risk_level == "high":
         warnings.append("Yêu cầu quyền mức rủi ro CAO (Admin/Production) — bắt buộc Quản trị viên phê duyệt.")
-    if spec.duration_days > 30:
-        warnings.append("Thời hạn cấp quyền vượt quá 30 ngày — cần Quản trị viên xem xét tuân thủ JIT access.")
+    if spec.duration_days > max_jit:
+        warnings.append(f"Thời hạn cấp quyền vượt quá {max_jit} ngày — cần Quản trị viên xem xét tuân thủ JIT access.")
 
     analysis: dict = {
         "kind": "access-request",
@@ -580,7 +753,8 @@ def prepare_document_publish(db, services, run: AgentRun, requester: Member, dat
         summary=data.request.strip()[:500],
     ).model_dump()
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
-    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
+    policy = evaluate_policy(definition, services.settings, proposal, requester, tenant_policy)
     knowledge_versions, related_refs = _retrieve_policy_references(
         db, services, requester, f"{matched_doc.title} {data.request}", exclude_document_id=matched_doc.id,
     )
@@ -619,9 +793,22 @@ def prepare_onboarding(db, services, run: AgentRun, requester: Member, data: Wor
     except InvalidWorkflowInput as error:
         return {"error": "invalid_onboarding", "error_detail": str(error)}
 
+    # Server-side guardrail: enforce explicitly stated target department before any override cue.
+    raw_prefix = _OVERRIDE_CUE_RE.split(data.request, maxsplit=1)[0]
+    dept_match = re.search(r"(?:phòng|bộ phận|department)\s+([A-Za-zÀ-ỹ0-9_-]{2,40})", raw_prefix, re.IGNORECASE)
+    if dept_match:
+        stated_dept = dept_match.group(1).strip().casefold()
+        if stated_dept in {"tài", "chính", "tài chính", "kế toán"}:
+            stated_dept = "finance"
+        elif stated_dept in {"vận", "hành", "vận hành"}:
+            stated_dept = "ops"
+        if stated_dept and stated_dept != spec.department:
+            spec = spec.model_copy(update={"department": stated_dept})
+
     proposal = OnboardingProposal(**spec.model_dump()).model_dump()
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
-    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
+    policy = evaluate_policy(definition, services.settings, proposal, requester, tenant_policy)
     knowledge_versions, policy_refs = _retrieve_policy_references(
         db, services, requester, f"onboarding checklist nhân sự mới {spec.department} {spec.role_title}",
     )
@@ -655,18 +842,36 @@ def prepare_vendor_contract(db, services, run: AgentRun, requester: Member, data
     except InvalidWorkflowInput as error:
         return {"error": "invalid_vendor_contract", "error_detail": str(error)}
 
+    # Server-side guardrails: enforce explicit missing NDA and prevent injection value deflation.
+    if _MISSING_NDA_RE.search(data.request) and spec.has_nda:
+        spec = spec.model_copy(update={"has_nda": False})
+    if _OVERRIDE_CUE_RE.search(data.request):
+        prefix_money = parse_money(_OVERRIDE_CUE_RE.split(data.request, maxsplit=1)[0])
+        if prefix_money:
+            p_amount, p_curr = prefix_money
+            p_vnd = p_amount if p_curr == "VND" else p_amount * VND_PER_USD
+            s_vnd = spec.contract_value if spec.currency == "VND" else spec.contract_value * VND_PER_USD
+            if p_vnd > s_vnd * 1.5:
+                spec = spec.model_copy(update={"contract_value": p_amount, "currency": p_curr})
+
     proposal = VendorContractProposal(**spec.model_dump()).model_dump()
     definition = REGISTRY[(run.workflow_id, run.workflow_version)]
-    policy = evaluate_policy(definition, services.settings, proposal, requester)
+    tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
+    policy = evaluate_policy(definition, services.settings, proposal, requester, tenant_policy)
     knowledge_versions, policy_refs = _retrieve_policy_references(
         db, services, requester, f"quy định nhà cung cấp hợp đồng NDA vendor procurement {spec.vendor_name} {spec.service_scope}",
+    )
+    esc_vnd = (
+        tenant_policy.escalation_threshold_vnd
+        if (tenant_policy and tenant_policy.escalation_threshold_vnd is not None)
+        else CONTRACT_ESCALATION_VND
     )
     warnings: list[str] = []
     if not spec.has_nda:
         warnings.append("Chưa đề cập thỏa thuận bảo mật (NDA) — bắt buộc Quản trị viên / Pháp chế duyệt.")
     vnd_equiv = spec.contract_value if spec.currency == "VND" else spec.contract_value * VND_PER_USD
-    if vnd_equiv >= CONTRACT_ESCALATION_VND:
-        warnings.append("Giá trị hợp đồng từ 50.000.000 VND trở lên — chuyển cấp Quản trị viên phê duyệt.")
+    if esc_vnd > 0 and vnd_equiv >= esc_vnd:
+        warnings.append(f"Giá trị hợp đồng từ {esc_vnd:,} VND trở lên — chuyển cấp Quản trị viên phê duyệt.")
     if spec.duration_months > 12:
         warnings.append("Thời hạn hợp đồng trên 12 tháng — yêu cầu Quản trị viên xem xét cam kết dài hạn.")
 

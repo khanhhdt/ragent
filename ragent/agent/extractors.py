@@ -154,7 +154,9 @@ def heuristic_extract_expense(request: str) -> ExpenseSpec:
 def heuristic_extract_leave(request: str) -> LeaveSpec:
     lowered = request.casefold()
     leave_type: LeaveType = "annual"
-    if any(k in lowered for k in ("nghỉ ốm", "bệnh", "khám bệnh", "sick", "medical")):
+    if any(k in lowered for k in ("phép năm", "annual")):
+        leave_type = "annual"
+    elif any(k in lowered for k in ("nghỉ ốm", "bệnh", "khám bệnh", "sick", "medical")):
         leave_type = "sick"
     elif any(k in lowered for k in ("công tác", "business trip", "on-site", "onsite")):
         leave_type = "business_trip"
@@ -260,23 +262,22 @@ def heuristic_extract_access(request: str) -> AccessSpec:
 
 
 def heuristic_extract_onboarding(request: str, default_department: str) -> OnboardingSpec:
-    # Employee name extraction
+    # Employee name extraction (preserve uppercase check for proper names).
     name_match = re.search(
-        r"(?:cho|nhân sự|nhân viên|ứng viên|onboarding|hire)\s+(?:anh|chị|bạn|mr\.?|ms\.?)?\s*([A-ZÀ-Ỹ][^\.,;\n]{1,60})",
+        r"(?:[Oo]nboarding(?:\s+for)?|[Nn]ew\s+hire\s+onboarding(?:\s+for)?|[Nn]hân\s+(?:sự|viên)\s+(?:mới\s+)?|[Ứứ]ng\s+viên|[Cc]ho(?:\s+(?:anh|chị|bạn))?)\s+([A-ZÀ-Ỹ][^\.,;\n]{1,60})",
         request,
-        re.IGNORECASE,
     )
     employee_name = ""
     if name_match:
         raw_name = name_match.group(1).strip()
         raw_name = re.split(
-            r"\b(?:vị trí|chức danh|phòng|bộ phận|role|department|bắt đầu|nhận việc|ngày|từ)\b|[,;\-–]",
+            r"\b(?:vị trí|chức danh|phòng|bộ phận|role|department|bắt đầu|nhận việc|ngày|từ|as|starting|start)\b|[,;\-–]",
             raw_name,
             maxsplit=1,
             flags=re.IGNORECASE,
         )[0].strip()
         employee_name = raw_name
-    if len(employee_name) < 2:
+    if len(employee_name) < 2 or " " not in employee_name:
         raise InvalidWorkflowInput(
             "Vui lòng nêu rõ họ tên nhân sự mới (ví dụ: 'Onboarding Nguyễn Văn A, vị trí Backend Engineer, phòng ops, nhận việc 01/01')."
         )
@@ -349,7 +350,7 @@ def heuristic_extract_vendor_contract(request: str) -> VendorContractSpec:
     vendor_name = ""
     if vendor_match:
         vendor_name = re.split(
-            r"\b(?:dịch vụ|cung cấp|giá trị|trị giá|thời hạn|trong|gói|đã có|chưa có|không có|nda|hợp đồng)\b|[,;]",
+            r"\b(?:dịch vụ|cung cấp|giá trị|trị giá|thời hạn|trong|gói|đã có|chưa có|không có|nda|hợp đồng|for|value|with|service)\b|[,;]",
             vendor_match.group(1).strip(),
             maxsplit=1,
             flags=re.IGNORECASE,

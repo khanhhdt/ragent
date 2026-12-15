@@ -33,6 +33,12 @@ x-app: &app
     OPENVINO_INFER_STREAMS: ${OPENVINO_INFER_STREAMS:-2}
     CHAT_LIMIT_PER_MINUTE: ${CHAT_LIMIT_PER_MINUTE:-30}
     UPLOAD_LIMIT_PER_MINUTE: ${UPLOAD_LIMIT_PER_MINUTE:-30}
+    AGENT_LIMIT_PER_MINUTE: ${AGENT_LIMIT_PER_MINUTE:-20}
+    RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-db}
+    AGENT_AUTO_APPROVE_MAX_CENTS: ${AGENT_AUTO_APPROVE_MAX_CENTS:-0}
+    AGENT_ESCALATION_THRESHOLD_CENTS: ${AGENT_ESCALATION_THRESHOLD_CENTS:-0}
+    CHECKPOINT_RETENTION_DAYS: ${CHECKPOINT_RETENTION_DAYS:-30}
+    HOUSEKEEPING_INTERVAL_SECONDS: ${HOUSEKEEPING_INTERVAL_SECONDS:-300}
     OCR_ENABLED: ${OCR_ENABLED:-true}
     CHUNK_MAX_TOKENS: ${CHUNK_MAX_TOKENS:-256}
     LLM_MODE: ${LLM_MODE:-fake}
@@ -165,7 +171,29 @@ services:
     stop_grace_period: 60s
     environment:
       <<: *app-env
-      WORKER_KINDS: ${WORKER_KINDS:-}
+      WORKER_KINDS: ${WORKER_KINDS:-["ingest","delete","evaluate"]}
+      WORKER_CONCURRENCY: ${INGEST_WORKER_CONCURRENCY:-1}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - worker_model_cache:/home/app/model-cache
+      - ${RAGENT_MODEL_DIR:-./artifacts/models}:/models:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker-agent:
+    <<: *app
+    command: ["python", "-m", "ragent.worker"]
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      <<: *app-env
+      WORKER_KINDS: '["workflow","purchase"]'
+      WORKER_CONCURRENCY: ${AGENT_WORKER_CONCURRENCY:-4}
     depends_on:
       migrate:
         condition: service_completed_successfully

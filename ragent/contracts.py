@@ -306,6 +306,17 @@ class VendorContractProposal(VendorContractSpec):
     pass
 
 
+class WorkflowPolicyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    approval_ttl_seconds: int | None = Field(default=None, ge=60, le=2_592_000)
+    auto_approve_max_cents: int | None = Field(default=None, ge=0, le=100_000_000)
+    escalation_threshold_cents: int | None = Field(default=None, ge=0, le=100_000_000)
+    escalation_threshold_vnd: int | None = Field(default=None, ge=0, le=50_000_000_000)
+    extended_leave_days: int | None = Field(default=None, ge=1, le=30)
+    max_jit_days: int | None = Field(default=None, ge=1, le=90)
+
+
 class EvaluationRequest(BaseModel):
     dataset: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,60}$")
 

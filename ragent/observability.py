@@ -19,6 +19,11 @@ OPERATIONS = Counter("ragent_operations_total", "Operation outcomes", ["operatio
 CHAT_OUTCOMES = Counter("ragent_chat_outcomes_total", "RAG chat outcomes by reason", ["status", "reason"])
 CHAT_FEEDBACK = Counter("ragent_chat_feedback_total", "User feedback ratings on RAG answers", ["rating", "reason"])
 AGENT_RUNS = Counter("ragent_agent_runs_total", "Agent workflow run outcomes", ["workflow_id", "status"])
+AGENT_EXTRACT_FALLBACKS = Counter(
+    "ragent_agent_extract_fallback_total",
+    "Agent LLM extraction fallbacks to deterministic heuristics",
+    ["workflow_id", "reason"],
+)
 AGENT_APPROVAL_WAIT = Histogram(
     "ragent_agent_approval_wait_seconds", "Time between approval request and decision",
     ["workflow_id", "decision"],

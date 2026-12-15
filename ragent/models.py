@@ -1,7 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import JSON, Date, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -240,3 +240,29 @@ class EvaluationRun(Base):
     dataset: Mapped[str] = mapped_column(String(80))
     status: Mapped[str] = mapped_column(String(24), default="queued")
     result: Mapped[dict | None] = mapped_column(JSON)
+
+
+class WorkflowPolicy(Base):
+    __tablename__ = "workflow_policies"
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    approval_ttl_seconds: Mapped[int | None]
+    auto_approve_max_cents: Mapped[int | None]
+    escalation_threshold_cents: Mapped[int | None]
+    escalation_threshold_vnd: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    extended_leave_days: Mapped[int | None]
+    max_jit_days: Mapped[int | None]
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("members.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RateLimitCounter(Base):
+    __tablename__ = "rate_limit_counters"
+    __table_args__ = (
+        Index("ix_rate_limit_window", "window_start"),
+    )
+    member_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    operation: Mapped[str] = mapped_column(String(32), primary_key=True)
+    window_start: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    count: Mapped[int] = mapped_column(default=1)

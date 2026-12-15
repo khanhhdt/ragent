@@ -10,7 +10,7 @@ from ragent.agent.execution import (
     apply_workflow_state,
     audit,
 )
-from ragent.agent.workflows import REGISTRY, TerminalWorkflowError
+from ragent.agent.workflows import REGISTRY, TerminalWorkflowError, is_workflow_enabled
 from ragent.models import AgentRun, Approval, Job, Member, utc_time, utcnow
 
 logger = logging.getLogger("ragent")
@@ -42,7 +42,7 @@ def workflow_detached(services, job_id: str, tenant_id: str, target_id: str, att
             return
 
         definition = REGISTRY.get((run.workflow_id, run.workflow_version))
-        if not definition or run.workflow_id not in services.settings.enabled_workflows:
+        if not definition or not is_workflow_enabled(db, services.settings, run.tenant_id, run.workflow_id):
             run.status = "denied"
             run.result = {"code": "workflow_unavailable", "detail": "Quy trình này hiện không được bật."}
             run.updated_at = utcnow()

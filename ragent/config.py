@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     upload_limit_per_minute: int = Field(30, gt=0)
     chat_limit_per_minute: int = Field(30, gt=0)
     agent_limit_per_minute: int = Field(20, gt=0)
+    rate_limit_backend: Literal["db", "memory"] = "db"
 
     llm_mode: Literal["fake", "api"] = "fake"
     llm_boundary: Literal["internal", "external"] = "external"
@@ -81,9 +82,12 @@ class Settings(BaseSettings):
         "vendor-contract",
     ])
     worker_kinds: list[str] = Field(default_factory=list)
+    worker_concurrency: int = Field(1, ge=1, le=16)
     approval_ttl_seconds: int = Field(86_400, gt=0)
     agent_auto_approve_max_cents: int = Field(0, ge=0)
     agent_escalation_threshold_cents: int = Field(0, ge=0)
+    housekeeping_interval_seconds: int = Field(300, ge=10)
+    checkpoint_retention_days: int = Field(30, ge=1)
     job_lease_seconds: int = Field(180, gt=0)
     job_heartbeat_seconds: float = Field(45.0, gt=0)
     eval_dataset_dir: str = "/app/evaluation"

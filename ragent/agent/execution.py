@@ -11,7 +11,10 @@ from ragent.agent.sandbox import TerminalSandboxError, payload_hash
 from ragent.agent.workflows import (
     REGISTRY,
     TerminalWorkflowError,
+    effective_approval_ttl,
     evaluate_policy,
+    is_workflow_enabled,
+    load_workflow_policy,
     may_review,
 )
 from ragent.models import AgentRun, Approval, AuditEvent, Document, DocumentGrant, Member, ToolExecution, utc_time, utcnow
@@ -122,7 +125,8 @@ def _build_and_invoke_graph(
                 return ("error", "approval_invalid")
 
             if is_auto:
-                policy = evaluate_policy(definition, services.settings, proposal_dict, requester)
+                tenant_policy = load_workflow_policy(read_db, tenant_id, run_snapshot["workflow_id"])
+                policy = evaluate_policy(definition, services.settings, proposal_dict, requester, tenant_policy)
                 if policy.require_approval:
                     return ("error", "approval_invalid")
                 expected_approval_hash = expected_hash
@@ -264,9 +268,11 @@ def apply_workflow_state(db, run: AgentRun, services, state: dict):
         run.status = "pending_approval"
         run.updated_at = now
         if approval is None:
+            tenant_policy = load_workflow_policy(db, run.tenant_id, run.workflow_id)
+            ttl = effective_approval_ttl(services.settings, tenant_policy)
             db.add(Approval(
                 run_id=run.id, action_key=tool.key, proposal_hash=payload_hash(proposal),
-                expires_at=now + timedelta(seconds=services.settings.approval_ttl_seconds),
+                expires_at=now + timedelta(seconds=ttl),
             ))
             audit(db, run, "approval_requested")
             _record_run_metric(run.workflow_id, "pending_approval")
@@ -281,7 +287,7 @@ def apply_workflow_state(db, run: AgentRun, services, state: dict):
 
 def advance_workflow(db, run: AgentRun, services):
     definition = REGISTRY.get((run.workflow_id, run.workflow_version))
-    if not definition or run.workflow_id not in services.settings.enabled_workflows:
+    if not definition or not is_workflow_enabled(db, services.settings, run.tenant_id, run.workflow_id):
         run.status = "denied"
         run.result = {"code": "workflow_unavailable", "detail": "Quy trình này hiện không được bật."}
         run.updated_at = utcnow()

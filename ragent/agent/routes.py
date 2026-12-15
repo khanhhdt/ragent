@@ -4,20 +4,27 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ragent.agent.execution import _record_run_metric, audit, reconcile_run
+from ragent.agent.housekeeping import run_housekeeping
 from ragent.agent.sandbox import TerminalSandboxError
 from ragent.agent.workflows import (
+    CONTRACT_ESCALATION_VND,
+    DEFAULT_EXTENDED_LEAVE_DAYS,
+    DEFAULT_MAX_JIT_DAYS,
+    EXPENSE_ESCALATION_VND,
     REGISTRY,
     TerminalWorkflowError,
     approver_roles,
+    effective_approval_ttl,
     enabled_workflows,
+    enabled_workflows_for_tenant,
     may_review,
 )
-from ragent.contracts import AgentRequest, AgentRouteRequest, ApprovalRequest, JobAccepted
+from ragent.contracts import AgentRequest, AgentRouteRequest, ApprovalRequest, JobAccepted, WorkflowPolicyUpdate
 from ragent.gateway import heuristic_classify_workflow
 from ragent.jobs import enqueue
 from ragent.models import (
@@ -29,6 +36,7 @@ from ragent.models import (
     Member,
     Tenant,
     ToolExecution,
+    WorkflowPolicy,
     utc_time,
     utcnow,
 )
@@ -233,7 +241,7 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         return run_views(db, [run], member)[0]
 
     @router.get("/v1/agent/workflows")
-    def workflow_list(_member: Actor):
+    def workflow_list(db: DB, member: Actor):
         return [
             {
                 "id": item.id,
@@ -244,7 +252,7 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
                 "placeholder": item.placeholder,
                 "input_schema": item.input_schema.model_json_schema(),
             }
-            for item in enabled_workflows(settings).values()
+            for item in enabled_workflows_for_tenant(db, settings, member.tenant_id).values()
         ]
 
     @router.get("/v1/agent/catalog")
@@ -258,7 +266,7 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         throttle(member, "agent_route", settings.agent_limit_per_minute)
         workflows = [
             {"id": item.id, "title": item.title, "description": item.description}
-            for item in enabled_workflows(settings).values()
+            for item in enabled_workflows_for_tenant(db, settings, member.tenant_id).values()
         ]
         if not workflows:
             raise HTTPException(404, "No workflows are enabled")
@@ -278,7 +286,7 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=128),
     ):
         throttle(member, "agent", settings.agent_limit_per_minute)
-        workflow = enabled_workflows(settings).get(payload.workflow_id or "purchase")
+        workflow = enabled_workflows_for_tenant(db, settings, member.tenant_id).get(payload.workflow_id or "purchase")
         if not workflow:
             raise HTTPException(404, "Workflow is unavailable")
         try:
@@ -518,5 +526,169 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             max(0.0, (now - utc_time(run.created_at)).total_seconds())
         )
         return JobAccepted(id=run.id, status=run.status)
+
+    @router.get("/v1/agent/evaluations/rejections")
+    def rejection_flywheel(db: DB, member: Actor, workflow_id: str | None = None, limit: int = 50):
+        if member.role not in {"admin", "operator"}:
+            raise HTTPException(403, "Admin or operator role required")
+        page_limit = min(100, max(1, limit))
+
+        total_runs = db.scalar(select(func.count()).select_from(AgentRun).where(
+            AgentRun.tenant_id == member.tenant_id,
+        )) or 0
+        reconciliation_count = db.scalar(select(func.count()).select_from(AgentRun).where(
+            AgentRun.tenant_id == member.tenant_id,
+            AgentRun.status == "needs_reconciliation",
+        )) or 0
+
+        rejected_stmt = (
+            select(AgentRun, Approval)
+            .join(Approval, Approval.run_id == AgentRun.id)
+            .where(
+                AgentRun.tenant_id == member.tenant_id,
+                Approval.decision == "reject",
+            )
+        )
+        if workflow_id:
+            rejected_stmt = rejected_stmt.where(AgentRun.workflow_id == workflow_id)
+        rows = list(db.execute(
+            rejected_stmt.order_by(Approval.decided_at.desc(), AgentRun.id.desc()).limit(page_limit)
+        ))
+
+        by_workflow: dict[str, int] = {}
+        for wf, count in db.execute(
+            select(AgentRun.workflow_id, func.count())
+            .join(Approval, Approval.run_id == AgentRun.id)
+            .where(AgentRun.tenant_id == member.tenant_id, Approval.decision == "reject")
+            .group_by(AgentRun.workflow_id)
+        ):
+            by_workflow[wf] = count
+        total_rejected = sum(by_workflow.values())
+
+        actor_ids = {
+            uid for run, approval in rows
+            for uid in (run.requester_id, approval.decided_by) if uid
+        }
+        members_by_id = {
+            m.id: (m.display_name or m.subject)
+            for m in db.scalars(select(Member).where(Member.id.in_(actor_ids)))
+        } if actor_ids else {}
+
+        items = []
+        for run, approval in rows:
+            items.append({
+                "run_id": run.id,
+                "workflow_id": run.workflow_id,
+                "request": run.request,
+                "status": run.status,
+                "proposal": run.proposal,
+                "requester_name": members_by_id.get(run.requester_id),
+                "decided_by_name": members_by_id.get(approval.decided_by) if approval.decided_by else None,
+                "decided_at": utc_time(approval.decided_at).isoformat() if approval.decided_at else None,
+                "comment": approval.comment,
+                "golden_template": {
+                    "id": f"flywheel-{run.id[:8]}",
+                    "workflow_id": run.workflow_id,
+                    "category": "flywheel_rejection",
+                    "request": run.request,
+                    "expected_status": "pending_approval",
+                    "notes": approval.comment or "Review extracted proposal fields from production rejection",
+                },
+            })
+
+        return {
+            "summary": {
+                "total_runs": total_runs,
+                "rejected_count": total_rejected,
+                "rejection_rate": round(total_rejected / total_runs, 4) if total_runs else None,
+                "needs_reconciliation_count": reconciliation_count,
+                "by_workflow": by_workflow,
+            },
+            "items": items,
+        }
+
+    def _policy_view(workflow_id: str, policy: WorkflowPolicy | None) -> dict:
+        default_vnd = (
+            EXPENSE_ESCALATION_VND if workflow_id == "expense-claim"
+            else (CONTRACT_ESCALATION_VND if workflow_id == "vendor-contract" else None)
+        )
+        return {
+            "workflow_id": workflow_id,
+            "enabled": True if policy is None else bool(policy.enabled),
+            "approval_ttl_seconds": effective_approval_ttl(settings, policy),
+            "auto_approve_max_cents": (
+                policy.auto_approve_max_cents
+                if (policy and policy.auto_approve_max_cents is not None)
+                else settings.agent_auto_approve_max_cents
+            ),
+            "escalation_threshold_cents": (
+                policy.escalation_threshold_cents
+                if (policy and policy.escalation_threshold_cents is not None)
+                else settings.agent_escalation_threshold_cents
+            ),
+            "escalation_threshold_vnd": (
+                policy.escalation_threshold_vnd
+                if (policy and policy.escalation_threshold_vnd is not None)
+                else default_vnd
+            ),
+            "extended_leave_days": (
+                policy.extended_leave_days
+                if (policy and policy.extended_leave_days is not None)
+                else (DEFAULT_EXTENDED_LEAVE_DAYS if workflow_id == "leave-request" else None)
+            ),
+            "max_jit_days": (
+                policy.max_jit_days
+                if (policy and policy.max_jit_days is not None)
+                else (DEFAULT_MAX_JIT_DAYS if workflow_id == "access-request" else None)
+            ),
+            "updated_at": utc_time(policy.updated_at).isoformat() if policy else None,
+        }
+
+    @router.get("/v1/agent/policies")
+    def list_policies(db: DB, member: Actor):
+        if member.role not in {"admin", "operator"}:
+            raise HTTPException(403, "Admin or operator role required")
+        stored = {
+            row.workflow_id: row
+            for row in db.scalars(select(WorkflowPolicy).where(WorkflowPolicy.tenant_id == member.tenant_id))
+        }
+        return [
+            _policy_view(wf_id, stored.get(wf_id))
+            for wf_id in enabled_workflows(settings)
+        ]
+
+    @router.put("/v1/agent/policies/{workflow_id}")
+    def upsert_policy(workflow_id: str, payload: WorkflowPolicyUpdate, db: DB, member: Actor):
+        if member.role != "admin":
+            raise HTTPException(403, "Tenant admin required")
+        if workflow_id not in enabled_workflows(settings):
+            raise HTTPException(404, "Workflow not found")
+        row = db.get(WorkflowPolicy, (member.tenant_id, workflow_id))
+        now = utcnow()
+        if row is None:
+            row = WorkflowPolicy(
+                tenant_id=member.tenant_id,
+                workflow_id=workflow_id,
+                updated_by=member.id,
+                updated_at=now,
+            )
+            db.add(row)
+        row.enabled = payload.enabled
+        row.approval_ttl_seconds = payload.approval_ttl_seconds
+        row.auto_approve_max_cents = payload.auto_approve_max_cents
+        row.escalation_threshold_cents = payload.escalation_threshold_cents
+        row.escalation_threshold_vnd = payload.escalation_threshold_vnd
+        row.extended_leave_days = payload.extended_leave_days
+        row.max_jit_days = payload.max_jit_days
+        row.updated_by = member.id
+        row.updated_at = now
+        db.commit()
+        return _policy_view(workflow_id, row)
+
+    @router.post("/v1/agent/housekeeping/run")
+    def trigger_housekeeping(member: Actor):
+        if member.role not in {"admin", "operator"}:
+            raise HTTPException(403, "Admin or operator role required")
+        return run_housekeeping(services)
 
     return router

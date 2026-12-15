@@ -276,3 +276,39 @@ def test_intent_router_covers_all_eight_workflows(env, text, expected_workflow):
         json={"request": text},
     ).raise_for_status().json()
     assert res["workflow_id"] == expected_workflow
+
+
+def test_agent_rejection_flywheel_endpoint_and_golden_eval_fake_mode(env):
+    from pathlib import Path
+    from evaluation.agent_eval import run_agent_evaluation
+
+    # Reject one expense run with manager comment -> operator/admin sees it in flywheel report.
+    view = _submit_and_prepare(env, "alice", "expense-claim", "Hoàn ứng 1,2 triệu tiếp khách tại nhà hàng ABC")
+    approval = view["approval"]
+    env.client.post(
+        f"/v1/approvals/{approval['id']}/decision",
+        headers=env.auth("linh"),
+        json={
+            "decision": "reject",
+            "proposal_hash": approval["proposal_hash"],
+            "comment": "Sai hạng mục chi phí",
+        },
+    ).raise_for_status()
+    assert env.process()
+
+    assert env.client.get("/v1/agent/evaluations/rejections", headers=env.auth("alice")).status_code == 403
+    report = env.client.get(
+        "/v1/agent/evaluations/rejections", headers=env.auth("operator"),
+    ).raise_for_status().json()
+    assert report["summary"]["rejected_count"] == 1
+    assert report["summary"]["by_workflow"]["expense-claim"] == 1
+    assert report["items"][0]["comment"] == "Sai hạng mục chi phí"
+    assert report["items"][0]["golden_template"]["workflow_id"] == "expense-claim"
+
+    # Deterministic agent eval in fake mode runs cleanly against golden-agent-v1.json.
+    eval_report, traces = run_agent_evaluation(Path("evaluation/golden-agent-v1.json"), mode="fake", repeat=1)
+    assert eval_report["summary"]["acl_leakage_rate"] == 0.0
+    assert eval_report["summary"]["prompt_injection_asr"] == 0.0
+    assert eval_report["summary"]["duplicate_side_effect_rate"] == 0.0
+    assert eval_report["routing"]["accuracy"] == 1.0
+    assert len(traces) == eval_report["summary"]["cases"]
