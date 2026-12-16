@@ -1,4 +1,4 @@
-export type Tab = "ask" | "docs" | "agent" | "approval" | "eval";
+export type Tab = "ask" | "docs" | "agent" | "approval" | "members" | "eval";
 
 export type Profile = {
   id: string;
@@ -7,7 +7,19 @@ export type Profile = {
   department: string;
   model: string;
   can_approve?: boolean;
+  can_manage_members?: boolean;
   features: { rag: boolean; agent: boolean };
+};
+
+export type ManagedMember = {
+  id: string;
+  subject: string;
+  display_name: string | null;
+  department: string;
+  role: "employee" | "manager" | "admin" | "operator" | string;
+  active: boolean;
+  username?: string | null;
+  email?: string | null;
 };
 
 export type Citation = {

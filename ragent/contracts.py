@@ -344,3 +344,53 @@ class JobAccepted(BaseModel):
 
 class DocumentAccepted(JobAccepted):
     version_id: str
+
+
+MemberRole = Literal["employee", "manager", "admin", "operator"]
+Username = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[a-zA-Z0-9._-]{3,64}$")]
+DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+Password = Annotated[str, StringConstraints(min_length=8, max_length=128)]
+
+
+class MemberCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: Username
+    email: str | None = Field(default=None, max_length=255)
+    display_name: DisplayName
+    department: Department
+    role: MemberRole = "employee"
+    password: Password
+    temporary_password: bool = True
+
+    @model_validator(mode="after")
+    def validate_email_and_department(self):
+        if self.email is not None:
+            cleaned = self.email.strip()
+            if not cleaned:
+                self.email = None
+            elif "@" not in cleaned or "." not in cleaned.split("@", 1)[-1] or " " in cleaned:
+                raise ValueError("Email không hợp lệ.")
+            else:
+                self.email = cleaned.lower()
+        self.department = self.department.strip().lower()
+        return self
+
+
+class MemberUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: DisplayName | None = None
+    department: Department | None = None
+    role: MemberRole | None = None
+    active: bool | None = None
+
+    @model_validator(mode="after")
+    def normalize(self):
+        if self.department is not None:
+            self.department = self.department.strip().lower()
+        return self
+
+
+class MemberResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: Password
+    temporary: bool = True

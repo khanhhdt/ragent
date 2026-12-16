@@ -18,6 +18,13 @@ class Settings(BaseSettings):
     oidc_audience: str = "ragent-api"
     oidc_groups_claim: str = "groups"
     oidc_group_bindings: dict[str, str] = Field(default_factory=dict)
+    keycloak_admin_url: str = ""
+    keycloak_realm: str = "ragent"
+    keycloak_admin_username: str = ""
+    keycloak_admin_password: SecretStr = SecretStr("")
+    keycloak_admin_client_id: str = ""
+    keycloak_admin_client_secret: SecretStr = SecretStr("")
+    keycloak_timeout_seconds: float = Field(10.0, gt=0)
     s3_url: str = "http://localhost:8333"
     s3_access_key: str = "ragent"
     s3_secret_key: SecretStr = SecretStr("local-object-storage-key")

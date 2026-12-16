@@ -19,6 +19,7 @@ import {
   Search,
   ShieldCheck,
   Sun,
+  Users,
   Workflow,
 } from "lucide-react";
 import { api, auth, initializeAuth } from "@/lib/api";
@@ -49,6 +50,9 @@ const ApprovalsPage = lazy(() =>
 );
 const EvalPage = lazy(() =>
   import("@/features/eval/EvalPage").then((m) => ({ default: m.EvalPage })),
+);
+const MembersPage = lazy(() =>
+  import("@/features/members/MembersPage").then((m) => ({ default: m.MembersPage })),
 );
 
 type NavGroup = "Tri thức" | "Quy trình" | "Quản trị";
@@ -94,6 +98,14 @@ const NAV_ITEMS: NavItem[] = [
     description: "Xem xét và quyết định các đề xuất từ phòng ban của bạn.",
     group: "Quy trình",
     icon: ShieldCheck,
+  },
+  {
+    id: "members",
+    path: "/members",
+    label: "Quản lý thành viên",
+    description: "Thêm tài khoản nhân viên, phân phòng ban, vai trò và thu hồi quyền truy cập.",
+    group: "Quản trị",
+    icon: Users,
   },
   {
     id: "eval",
@@ -280,6 +292,7 @@ export function App() {
   const canApprove = Boolean(
     profile?.features.agent && (profile.can_approve ?? profile.role === "manager"),
   );
+  const canManageMembers = Boolean(profile && (profile.can_manage_members ?? profile.role === "admin"));
 
   const { data: pendingApprovalsList = [] } = useQuery({
     queryKey: queryKeys.approvals("pending"),
@@ -304,13 +317,15 @@ export function App() {
     if (!profile) return [];
     return NAV_ITEMS.filter(
       (item) =>
-        (item.id === "agent" || item.id === "approval"
-          ? profile.features.agent
-          : profile.features.rag) &&
+        (item.id === "members"
+          ? canManageMembers
+          : (item.id === "agent" || item.id === "approval"
+              ? profile.features.agent
+              : profile.features.rag)) &&
         (item.id !== "approval" || canApprove) &&
         (item.id !== "eval" || profile.role === "operator"),
     );
-  }, [profile, canApprove]);
+  }, [profile, canApprove, canManageMembers]);
 
   const navGroups = useMemo(() => {
     const groups: { name: NavGroup; items: NavItem[] }[] = [];
@@ -467,7 +482,16 @@ export function App() {
             </p>
             <ErrorAlert error={error} className="mt-4" />
             <div className="mt-6">
-              {ready && auth ? (
+              {ready && auth?.authenticated ? (
+                <div className="space-y-3">
+                  <p className="rounded-lg bg-muted/60 p-3 text-xs leading-relaxed text-muted-foreground">
+                    Tài khoản SSO của bạn chưa được cấp quyền truy cập Ragent hoặc đã bị khóa. Vui lòng liên hệ Quản trị viên / IT nội bộ để được kích hoạt.
+                  </p>
+                  <Button variant="outline" size="lg" className="w-full" onClick={() => void auth.logout()}>
+                    <LogOut className="h-4 w-4" /> Đăng xuất tài khoản SSO
+                  </Button>
+                </div>
+              ) : ready && auth ? (
                 <Button size="lg" className="w-full" onClick={() => void auth.login()}>
                   Đăng nhập qua SSO <ArrowRight className="h-4 w-4" />
                 </Button>
@@ -763,6 +787,9 @@ export function App() {
                     <Route path="/requests/:runId" element={<AgentPage profile={profile} />} />
                     {canApprove && <Route path="/approvals" element={<ApprovalsPage />} />}
                   </>
+                )}
+                {canManageMembers && (
+                  <Route path="/members" element={<MembersPage currentMemberId={profile.id} />} />
                 )}
                 {profile.features.rag && profile.role === "operator" && (
                   <Route path="/eval" element={<EvalPage />} />

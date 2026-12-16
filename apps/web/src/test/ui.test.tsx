@@ -9,7 +9,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApprovalsPage } from "@/features/approvals/ApprovalsPage";
 import { HistoryPanel } from "@/features/ask/HistoryPanel";
 import { DocumentSheets } from "@/features/documents/DocumentSheets";
-import type { Citation, ConversationSummary, DocumentRow, Run } from "@/lib/types";
+import { MembersPage } from "@/features/members/MembersPage";
+import type { Citation, ConversationSummary, DocumentRow, ManagedMember, Run } from "@/lib/types";
 import {
   formatDocumentCategory,
   formatRelevance,
@@ -23,10 +24,11 @@ vi.mock("@/lib/api", async () => {
   return {
     ...actual,
     api: vi.fn(),
+    apiWithHeaders: vi.fn(),
   };
 });
 
-import { api, parseOidcProviderConfig } from "@/lib/api";
+import { api, apiWithHeaders, parseOidcProviderConfig } from "@/lib/api";
 
 function renderWithProviders(ui: React.ReactElement) {
   const client = new QueryClient({
@@ -318,5 +320,48 @@ describe("DocumentSheets", () => {
     fireEvent.change(tagInput, { target: { value: "2026" } });
     fireEvent.keyDown(tagInput, { key: "Enter" });
     expect(screen.getByText("#2026")).toBeInTheDocument();
+  });
+});
+
+describe("MembersPage", () => {
+  it("renders members table, KPI counts, and opens create member dialog", async () => {
+    const mockMembers: ManagedMember[] = [
+      {
+        id: "m-admin",
+        subject: "sub-admin",
+        display_name: "Quản trị viên",
+        department: "ops",
+        role: "admin",
+        active: true,
+        username: "admin",
+        email: "admin@company.vn",
+      },
+      {
+        id: "m-emp",
+        subject: "sub-emp",
+        display_name: "Nguyễn Minh",
+        department: "finance",
+        role: "employee",
+        active: false,
+        username: "minh",
+        email: "minh@company.vn",
+      },
+    ];
+
+    vi.mocked(apiWithHeaders).mockResolvedValue({
+      data: mockMembers,
+      headers: new Headers({ "X-Idp-Managed": "true" }),
+    });
+
+    renderWithProviders(<MembersPage currentMemberId="m-admin" />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Nguyễn Minh").length).toBeGreaterThan(0);
+    });
+    expect(screen.getAllByText("Đã khóa").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /Thêm thành viên/i }));
+    expect(screen.getByText("Thêm thành viên mới")).toBeInTheDocument();
+    expect(screen.getByLabelText(/Tên đăng nhập/i)).toBeInTheDocument();
   });
 });

@@ -23,6 +23,7 @@ export const queryKeys = {
   documentsFacets: ["documents", "facets"] as const,
   documentVersions: (id: string) => ["documents", id, "versions"] as const,
   directory: ["directory"] as const,
+  membersAdmin: ["members", "admin"] as const,
   agentWorkflows: ["agent", "workflows"] as const,
   agentCatalog: ["agent", "catalog"] as const,
   agentReadyDocs: ["agent", "readyDocs"] as const,

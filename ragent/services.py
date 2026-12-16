@@ -8,6 +8,7 @@ from ragent.indexes import BGEEmbedder, E5Embedder, FakeEmbedder, HTTPReranker, 
 from ragent.rag.retrieval import RAG
 from ragent.agent.connectors import build_connectors
 from ragent.agent.sandbox import SandboxClient
+from ragent.keycloak_admin import KeycloakAdminClient
 from ragent.storage import S3Storage
 
 
@@ -23,6 +24,7 @@ class Services:
     sandbox: Any
     checkpointer: Any = None
     connectors: Any = None
+    identity_provider: Any = None
 
 
 def configure(settings: Settings) -> Services:
@@ -55,9 +57,10 @@ def configure(settings: Settings) -> Services:
         rag = RAG(indexes, embedder, gateway, settings, reranker)
     sandbox = SandboxClient(settings) if settings.agent_enabled else None
     connectors = build_connectors(settings, sandbox) if settings.agent_enabled else None
+    identity_provider = KeycloakAdminClient(settings)
     return Services(
         settings,
         sessions(settings.database_url, pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow),
         storage, indexes, embedder, gateway,
-        rag, sandbox, connectors=connectors,
+        rag, sandbox, connectors=connectors, identity_provider=identity_provider,
     )

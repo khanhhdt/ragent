@@ -20,6 +20,7 @@ from ragent.agent.workflows import approver_roles, has_active_delegation
 from ragent.config import Settings
 from ragent.gateway import GatewayUnavailable
 from ragent.ingestion.routes import create_router as create_ingestion_router
+from ragent.members_routes import create_router as create_members_router
 from ragent.models import Job, Member, RateLimitCounter, utcnow
 from ragent.observability import HTTP_REQUESTS, operation, setup_tracing
 from ragent.rag.retrieval import ProviderForbidden, RetrievalUnavailable
@@ -143,22 +144,11 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             "can_approve": settings.agent_enabled and (
                 member.role in approver_roles(settings) or has_active_delegation(db, member)
             ),
+            "can_manage_members": member.role == "admin",
             "features": {"rag": settings.rag_enabled, "agent": settings.agent_enabled},
         }
 
-    @app.get("/v1/members")
-    def members(db: DB, member: Actor):
-        if member.role != "admin":
-            raise HTTPException(403, "Tenant admin required")
-        return [
-            {
-                "id": item.id, "subject": item.subject, "display_name": item.display_name,
-                "department": item.department, "role": item.role,
-            }
-            for item in db.scalars(select(Member).where(
-                Member.tenant_id == member.tenant_id, Member.active.is_(True)
-            ).order_by(Member.department, Member.display_name, Member.subject))
-        ]
+    app.include_router(create_members_router(settings, services, DB, Actor))
 
     @app.get("/v1/directory")
     def directory(db: DB, member: Actor):
