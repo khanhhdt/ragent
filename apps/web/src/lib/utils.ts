@@ -213,3 +213,56 @@ export function formatRelevance(score: number): string {
   if (pct < 1) return "<1%";
   return `${Math.round(pct)}%`;
 }
+
+export const roleLabels: Record<string, string> = {
+  member: "Thành viên",
+  employee: "Nhân viên",
+  manager: "Quản lý",
+  operator: "Vận hành",
+  admin: "Quản trị viên",
+};
+
+export function formatRole(role: string | null | undefined): string {
+  if (!role) return "";
+  return roleLabels[role] || role;
+}
+
+export const documentCategoryLabels: Record<string, string> = {
+  academic: "Học thuật",
+  business: "Kinh doanh",
+  finance: "Tài chính",
+  legal: "Pháp lý",
+  policy: "Chính sách",
+  technical: "Kỹ thuật",
+};
+
+export function formatDocumentCategory(category: string | null | undefined): string {
+  if (!category) return "";
+  return documentCategoryLabels[category] || category;
+}
+
+export const workflowLabels: Record<string, string> = {
+  purchase: "Đề xuất mua hàng",
+  "it-ticket": "Hỗ trợ IT",
+  "expense-claim": "Hoàn ứng / Chi phí",
+  "leave-request": "Đơn nghỉ phép",
+  "access-request": "Cấp quyền truy cập",
+  "document-publish": "Ban hành tài liệu",
+  onboarding: "Onboarding nhân sự",
+  "vendor-contract": "Hợp đồng nhà cung cấp",
+};
+
+export function formatWorkflow(workflowId: string | null | undefined): string {
+  if (!workflowId) return "Quy trình";
+  return workflowLabels[workflowId] || workflowId;
+}
+
+export function getInitials(name: string): string {
+  const cleaned = name.trim();
+  if (!cleaned) return "U";
+  const parts = cleaned.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase();
+}

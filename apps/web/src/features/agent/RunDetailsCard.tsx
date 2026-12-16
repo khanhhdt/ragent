@@ -26,6 +26,8 @@ import {
   formatAgentError,
   formatCurrency,
   formatMoney,
+  formatRole,
+  formatWorkflow,
   leaveTypeLabels,
   policyReasonLabels,
   riskLevelLabels,
@@ -140,7 +142,7 @@ export function RunDetailsCard({
           <div className="flex flex-wrap items-center gap-2">
             {run.workflow_id && (
               <Badge variant="outline">
-                {run.workflow_id}
+                {formatWorkflow(run.workflow_id)}
                 {run.workflow_version ? ` · v${run.workflow_version}` : ""}
               </Badge>
             )}
@@ -374,7 +376,7 @@ export function RunDetailsCard({
                 <span className="text-xs text-muted-foreground">Thiết bị cấp phát:</span>
                 <div className="mt-1 flex flex-wrap gap-1">
                   {proposal.equipment_bundle.map((sku) => (
-                    <Badge key={sku} variant="outline" className="font-mono text-[11px]">
+                    <Badge key={sku} variant="outline" className="font-mono">
                       {sku}
                     </Badge>
                   ))}
@@ -384,7 +386,7 @@ export function RunDetailsCard({
                 <span className="text-xs text-muted-foreground">Hệ thống cần tạo tài khoản:</span>
                 <div className="mt-1 flex flex-wrap gap-1">
                   {proposal.systems.map((sys) => (
-                    <Badge key={sys} variant="secondary" className="text-[11px]">
+                    <Badge key={sys} variant="secondary">
                       {sys}
                     </Badge>
                   ))}
@@ -441,21 +443,20 @@ export function RunDetailsCard({
             {analysis.policy.require_approval && (
               <Badge
                 variant={(run.approval?.required_role || analysis.policy.approver_role) === "admin" ? "warning" : "outline"}
-                className="text-[11px]"
               >
-                Cấp duyệt: {run.approval?.required_role || analysis.policy.approver_role}
+                Cấp duyệt: {formatRole(run.approval?.required_role || analysis.policy.approver_role)}
               </Badge>
             )}
             {approvalSteps.length > 1 && (
-              <Badge variant="info" className="text-[11px]">
-                Duyệt {approvalSteps.length} cấp ({approvalSteps.join(" → ")})
+              <Badge variant="info">
+                Duyệt {approvalSteps.length} cấp ({approvalSteps.map(formatRole).join(" → ")})
               </Badge>
             )}
           </div>
         )}
 
         {analysis?.warnings && analysis.warnings.length > 0 && (
-          <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+          <div className="space-y-1 rounded-lg border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
             {analysis.warnings.map((warning, idx) => (
               <p key={idx} className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -504,7 +505,7 @@ export function RunDetailsCard({
 
         {analysis?.policy_references && analysis.policy_references.length > 0 && (
           <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-medium text-muted-foreground">
               Tài liệu / Chính sách liên quan (RAG)
             </p>
             <div className="space-y-1.5">
@@ -533,7 +534,7 @@ export function RunDetailsCard({
 
         {run.knowledge && run.knowledge.length > 0 && (
           <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-medium text-muted-foreground">
               Tài liệu tri thức đã tham chiếu
             </p>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -562,7 +563,7 @@ export function RunDetailsCard({
         {((run.attachments && run.attachments.length > 0) || showUpload) && (
           <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <Paperclip className="h-3.5 w-3.5" />
                 Chứng từ / Tài liệu đính kèm ({run.attachments?.length || 0})
               </span>
@@ -613,7 +614,7 @@ export function RunDetailsCard({
                     className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-background/70 px-2.5 py-1.5 text-left text-xs transition-colors hover:border-primary/40 hover:bg-background"
                   >
                     <span className="flex min-w-0 items-center gap-2">
-                      <Badge variant="outline" className="text-[10px]">
+                      <Badge variant="outline">
                         {ATTACHMENT_KIND_LABELS[att.kind] || att.kind}
                       </Badge>
                       <span className="truncate font-medium text-foreground">{att.filename}</span>
@@ -627,8 +628,8 @@ export function RunDetailsCard({
         )}
 
         {showResubmit && (
-          <div className="space-y-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3.5">
-            <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+          <div className="space-y-2.5 rounded-lg border border-warning/30 bg-warning/10 p-3.5">
+            <p className="text-xs font-semibold text-warning">
               Người duyệt yêu cầu bổ sung thông tin — hãy chỉnh sửa mô tả (hoặc đính kèm chứng từ ở trên) rồi gửi lại:
             </p>
             <div className="flex flex-col gap-2 sm:flex-row">
@@ -676,8 +677,8 @@ export function RunDetailsCard({
         )}
 
         {receipts.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs">
-            <Receipt className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-success/25 bg-success/10 px-3.5 py-2.5 text-xs">
+            <Receipt className="h-4 w-4 text-success" />
             {receipts.map(({ key, label }) => (
               <span key={key}>
                 {label}:{" "}
@@ -690,14 +691,14 @@ export function RunDetailsCard({
         )}
 
         {hasErrorResult && receipts.length === 0 && (
-          <div className="flex items-start gap-2 rounded-lg border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
+          <div className="flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="space-y-0.5">
               <p className="font-medium">
                 {formatAgentError(run.result?.code || run.result?.error, run.result?.detail)}
               </p>
               {run.result?.code && (
-                <p className="text-[11px] opacity-80">
+                <p className="text-xs opacity-85">
                   Mã hệ thống: <code className="font-mono">{run.result.code}</code>
                 </p>
               )}
@@ -720,7 +721,7 @@ export function RunDetailsCard({
                       <span className="text-muted-foreground"> · {event.actor_name}</span>
                     ) : null}
                   </span>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     {new Date(event.created_at).toLocaleString("vi-VN")}
                   </span>
                 </li>

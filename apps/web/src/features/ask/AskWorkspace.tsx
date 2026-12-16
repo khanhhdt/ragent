@@ -2,16 +2,20 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type Keyboard
 import {
   ArrowUp,
   BookOpen,
+  Boxes,
+  CalendarClock,
   Check,
   Copy,
+  FileCheck2,
   FileText,
   History,
   MessageSquare,
   PanelLeft,
+  Receipt,
   RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Square,
   SquarePen,
   ThumbsDown,
@@ -46,9 +50,38 @@ import { useToast } from "@/components/ui/toast";
 import { ActiveFilterPills, countActiveFilters, EMPTY_FILTERS, FilterBar, type FilterState } from "./FilterBar";
 import { SourcePreviewPane } from "./SourcePreviewPane";
 
-const SAMPLE_PROMPTS = [
-  "Xin chào!",
-  "Bạn có thể giúp gì cho tôi?",
+type StarterPrompt = {
+  title: string;
+  description: string;
+  query: string;
+  icon: typeof FileCheck2;
+};
+
+const DEFAULT_STARTER_PROMPTS: StarterPrompt[] = [
+  {
+    title: "Tóm tắt chính sách nội bộ",
+    description: "Nắm nhanh quy định, hạn mức và điều kiện áp dụng",
+    query: "Tóm tắt các chính sách nội bộ quan trọng đang có hiệu lực trong kho tài liệu.",
+    icon: FileCheck2,
+  },
+  {
+    title: "Quy trình thanh toán & hoàn ứng",
+    description: "Kiểm tra chứng từ cần thiết và cấp phê duyệt",
+    query: "Quy trình đề nghị hoàn ứng chi phí công tác cần những chứng từ và cấp duyệt nào?",
+    icon: Receipt,
+  },
+  {
+    title: "Chế độ nghỉ phép & làm việc",
+    description: "Tra cứu ngày phép năm và quy định xin nghỉ",
+    query: "Chính sách nghỉ phép năm và quy trình đăng ký nghỉ phép hiện hành là gì?",
+    icon: CalendarClock,
+  },
+  {
+    title: "Quy định bảo mật & phân quyền",
+    description: "Nguyên tắc truy cập hệ thống và dữ liệu nội bộ",
+    query: "Các nguyên tắc bảo mật thông tin và cấp quyền truy cập hệ thống nội bộ gồm những gì?",
+    icon: ShieldCheck,
+  },
 ];
 
 const FEEDBACK_REASONS: { value: FeedbackReason; label: string }[] = [
@@ -598,9 +631,9 @@ export function AskWorkspace({
             </div>
           ) : conversations.length === 0 ? (
             <div className="px-3 py-8 text-center">
-              <History className="mx-auto h-5 w-5 text-muted-foreground/60" />
-              <p className="mt-2 text-xs font-medium text-muted-foreground">Chưa có lịch sử</p>
-              <p className="mt-1 text-[11px] text-muted-foreground/75">
+              <History className="mx-auto h-5 w-5 text-muted-foreground" />
+              <p className="mt-2 text-xs font-medium text-foreground">Chưa có lịch sử</p>
+              <p className="mt-1 text-xs text-muted-foreground">
                 Các cuộc trò chuyện của bạn sẽ xuất hiện tại đây.
               </p>
             </div>
@@ -610,7 +643,7 @@ export function AskWorkspace({
             </div>
           ) : (
             <div className="space-y-0.5">
-              <p className="px-2.5 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground/80">
+              <p className="px-2.5 pb-1 pt-1 text-xs font-medium text-muted-foreground">
                 Gần đây ({filteredConversations.length})
               </p>
               {filteredConversations.map((item) => {
@@ -621,8 +654,8 @@ export function AskWorkspace({
                     className={cn(
                       "group flex items-center gap-1 rounded-lg px-2.5 py-2 transition-colors",
                       active
-                        ? "bg-accent text-accent-foreground"
-                        : "text-foreground/85 hover:bg-muted/70",
+                        ? "bg-primary-soft text-primary"
+                        : "text-foreground/90 hover:bg-muted/70",
                     )}
                   >
                     <button
@@ -631,7 +664,7 @@ export function AskWorkspace({
                       className="min-w-0 flex-1 cursor-pointer text-left"
                     >
                       <p className="truncate text-xs font-medium leading-5">{item.title}</p>
-                      <p className="truncate text-[11px] text-muted-foreground">
+                      <p className="truncate text-xs text-muted-foreground">
                         {item.message_count} lượt · {formatRelativeTime(item.updated_at)}
                       </p>
                     </button>
@@ -639,7 +672,7 @@ export function AskWorkspace({
                       variant="ghost"
                       size="icon"
                       className={cn(
-                        "h-6 w-6 shrink-0 text-muted-foreground transition-opacity hover:bg-red-500/10 hover:text-red-600",
+                        "h-6 w-6 shrink-0 text-muted-foreground transition-opacity hover:bg-danger/10 hover:text-danger",
                         active ? "opacity-100" : "opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100",
                       )}
                       aria-label={`Xóa hội thoại ${item.title}`}
@@ -702,7 +735,7 @@ export function AskWorkspace({
                 <PanelLeft className="h-3.5 w-3.5" />
                 <span>Lịch sử</span>
                 {conversations.length > 0 && (
-                  <span className="rounded-full bg-muted px-1.5 py-0.2 text-[10px] font-semibold text-muted-foreground">
+                  <span className="rounded-full bg-muted px-1.5 text-xs font-semibold text-muted-foreground">
                     {conversations.length}
                   </span>
                 )}
@@ -722,7 +755,7 @@ export function AskWorkspace({
               <History className="h-3.5 w-3.5" />
               <span>Lịch sử</span>
               {conversations.length > 0 && (
-                <span className="rounded-full bg-muted px-1.5 text-[10px] font-semibold text-muted-foreground">
+                <span className="rounded-full bg-muted px-1.5 text-xs font-semibold text-muted-foreground">
                   {conversations.length}
                 </span>
               )}
@@ -787,29 +820,53 @@ export function AskWorkspace({
         <div ref={scrollAreaRef} className="flex-1 overflow-y-auto">
           {mode === "chat" ? (
             turns.length === 0 && !pendingQuestion ? (
-              <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center px-4 py-10 text-center">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-card text-foreground shadow-xs">
-                  <Sparkles className="h-5 w-5" />
+              <div className="mx-auto flex min-h-full max-w-3xl flex-col items-center justify-center px-4 py-10 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-soft text-primary ring-1 ring-primary/15">
+                  <Boxes className="h-6 w-6" strokeWidth={1.8} />
                 </div>
                 <h2 className="mt-5 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-                  Xin chào! Tôi có thể giúp gì hôm nay?
+                  Tôi có thể giúp bạn tra cứu gì hôm nay?
                 </h2>
                 <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-muted-foreground">
                   Đặt câu hỏi về kho tài liệu nội bộ bạn được phép đọc. Mọi câu trả lời đều kèm trích dẫn đối chiếu từng trang.
                 </p>
 
-                <div className="mt-6 flex flex-wrap justify-center gap-2">
-                  {SAMPLE_PROMPTS.map((sample) => (
-                    <button
-                      key={sample}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void runQuery(sample)}
-                      className="cursor-pointer rounded-full border border-border bg-card px-4 py-2 text-sm text-foreground/90 shadow-2xs transition-all hover:border-primary/40 hover:bg-muted/70 disabled:opacity-50"
-                    >
-                      {sample}
-                    </button>
-                  ))}
+                <div className="mt-7 grid w-full max-w-2xl gap-2.5 text-left sm:grid-cols-2">
+                  {(docs.length > 0
+                    ? [
+                        {
+                          title: `Tóm tắt: ${docs[0].title}`,
+                          description: "Điểm chính và các quy định quan trọng trong tài liệu gần nhất",
+                          query: `Tóm tắt những điểm chính quan trọng trong tài liệu "${docs[0].title}".`,
+                          icon: FileText,
+                        },
+                        ...DEFAULT_STARTER_PROMPTS.slice(1),
+                      ]
+                    : DEFAULT_STARTER_PROMPTS
+                  ).map((sample) => {
+                    const Icon = sample.icon;
+                    return (
+                      <button
+                        key={sample.title}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void runQuery(sample.query)}
+                        className="group flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-card p-3.5 text-left shadow-2xs transition-all hover:border-primary/45 hover:bg-primary-soft/45 disabled:opacity-50"
+                      >
+                        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
+                          <Icon className="h-4 w-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <strong className="block truncate text-sm font-medium text-foreground">
+                            {sample.title}
+                          </strong>
+                          <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
+                            {sample.description}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             ) : (
@@ -825,8 +882,8 @@ export function AskWorkspace({
 
                     {/* AI open borderless response */}
                     <div className="flex items-start gap-3.5">
-                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-2xs">
-                        <Sparkles className="h-3.5 w-3.5" />
+                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary ring-1 ring-primary/15">
+                        <Boxes className="h-3.5 w-3.5" strokeWidth={1.9} />
                       </div>
                       <div className="min-w-0 flex-1 space-y-3">
                         {(turn.response.status === "insufficient_evidence" ||
@@ -865,7 +922,7 @@ export function AskWorkspace({
                         {/* Citations */}
                         {turn.response.citations.length > 0 && (
                           <div className="space-y-2 pt-1">
-                            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            <span className="text-xs font-medium text-muted-foreground">
                               Nguồn trích dẫn ({turn.response.citations.length}) · bấm để đối chiếu
                             </span>
                             <div className="grid gap-2 sm:grid-cols-2">
@@ -886,11 +943,11 @@ export function AskWorkspace({
                                     className={cn(
                                       "flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors",
                                       active
-                                        ? "border-primary bg-accent/70 shadow-2xs"
-                                        : "border-border bg-card/70 hover:border-primary/40 hover:bg-muted/60",
+                                        ? "border-primary bg-primary-soft/60 shadow-2xs"
+                                        : "border-border bg-card/80 hover:border-primary/40 hover:bg-muted/60",
                                     )}
                                   >
-                                    <span className="mt-0.5 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-muted px-1 text-[11px] font-semibold text-foreground">
+                                    <span className="mt-0.5 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-primary-soft px-1 text-xs font-semibold text-primary">
                                       {cIndex + 1}
                                     </span>
                                     <span className="min-w-0 flex-1">
@@ -898,7 +955,7 @@ export function AskWorkspace({
                                         {citation.title}
                                       </strong>
                                       {meta && (
-                                        <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+                                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                                           {meta}
                                         </span>
                                       )}
@@ -913,22 +970,26 @@ export function AskWorkspace({
                           </div>
                         )}
 
-                        {/* Subtle ChatGPT/Gemini action bar */}
+                        {/* Subtle action bar */}
                         <div className="space-y-2 pt-0.5">
                           <div className="flex flex-wrap items-center gap-1">
                             <Button
                               variant="ghost"
                               size="sm"
+                              title="Sao chép câu trả lời và trích dẫn"
+                              aria-label="Sao chép câu trả lời và trích dẫn"
                               className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
                               onClick={() => void copyTurnAnswer(turn, index)}
                             >
                               {copiedTurnIndex === index ? (
                                 <>
-                                  <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  <Check className="h-3.5 w-3.5 text-success" />
+                                  <span className="text-success">Đã chép</span>
                                 </>
                               ) : (
                                 <>
                                   <Copy className="h-3.5 w-3.5" />
+                                  <span>Sao chép</span>
                                 </>
                               )}
                             </Button>
@@ -945,7 +1006,7 @@ export function AskWorkspace({
                                   className={cn(
                                     "h-7 w-7",
                                     turn.feedback?.rating === "up"
-                                      ? "bg-emerald-500/12 text-emerald-600 hover:bg-emerald-500/20 hover:text-emerald-700 dark:text-emerald-400"
+                                      ? "bg-success/12 text-success hover:bg-success/20"
                                       : "text-muted-foreground hover:text-foreground",
                                   )}
                                   onClick={() => handleThumbUp(index)}
@@ -962,7 +1023,7 @@ export function AskWorkspace({
                                   className={cn(
                                     "h-7 w-7",
                                     turn.feedback?.rating === "down"
-                                      ? "bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 hover:text-amber-800 dark:text-amber-300"
+                                      ? "bg-warning/15 text-warning hover:bg-warning/25"
                                       : "text-muted-foreground hover:text-foreground",
                                   )}
                                   onClick={() => handleThumbDown(index)}
@@ -994,7 +1055,7 @@ export function AskWorkspace({
                                     setFeedbackComment(turn.feedback?.comment || "");
                                     setFeedbackEditorIndex(index);
                                   }}
-                                  className="ml-1 cursor-pointer rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                                  className="ml-1 cursor-pointer rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
                                 >
                                   Đã góp ý
                                   {turn.feedback.reason
@@ -1079,9 +1140,9 @@ export function AskWorkspace({
                         {pendingQuestion}
                       </div>
                     </div>
-                    <div className="flex items-start gap-3.5">
-                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-2xs">
-                        <Sparkles className="h-3.5 w-3.5 animate-pulse" />
+                    <div className="flex items-start gap-3.5" aria-live="polite">
+                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary ring-1 ring-primary/15">
+                        <Boxes className="h-3.5 w-3.5 animate-pulse" strokeWidth={1.9} />
                       </div>
                       {streamingText ? (
                         <div className="min-w-0 flex-1 space-y-2">
@@ -1319,7 +1380,7 @@ export function AskWorkspace({
                     <SlidersHorizontal className="h-3.5 w-3.5" />
                     <span>Bộ lọc</span>
                     {activeFilters > 0 && (
-                      <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+                      <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-semibold text-primary-foreground">
                         {activeFilters}
                       </span>
                     )}
@@ -1366,7 +1427,7 @@ export function AskWorkspace({
               </div>
             </form>
 
-            <p className="text-center text-[11px] text-muted-foreground/75">
+            <p className="text-center text-xs text-muted-foreground">
               Ragent chỉ trả lời dựa trên tài liệu bạn được phép đọc.
             </p>
           </div>

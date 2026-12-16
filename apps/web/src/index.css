@@ -2,48 +2,73 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * Design tokens
+ * - Neutral surfaces (cool zinc) + one brand hue (indigo) for primary actions,
+ *   active states, links and focus rings.
+ * - Semantic status colors (success / warning / info / danger) are tuned per
+ *   theme so they work cleanly both as text and as soft tints.
+ * Change --primary / --primary-soft / --ring to re-brand the entire app.
+ */
 :root {
-  --background: #fafafa;
-  --foreground: #09090b;
+  --background: #f8f8fa;
+  --foreground: #0b0b12;
   --card: #ffffff;
-  --card-foreground: #09090b;
-  --muted: #f4f4f5;
-  --muted-foreground: #71717a;
-  --border: #e4e4e7;
-  --input: #d4d4d8;
-  --ring: #18181b;
-  --primary: #18181b;
-  --primary-foreground: #fafafa;
-  --secondary: #f4f4f5;
+  --card-foreground: #0b0b12;
+  --muted: #f2f2f5;
+  --muted-foreground: #63636e;
+  --border: #e4e4ea;
+  --input: #d6d6de;
+  --ring: oklch(0.55 0.2 268);
+  --primary: oklch(0.51 0.21 268);
+  --primary-foreground: #ffffff;
+  --primary-soft: oklch(0.95 0.035 268);
+  --secondary: #f2f2f5;
   --secondary-foreground: #18181b;
-  --accent: #ececef;
-  --accent-foreground: #09090b;
+  --accent: #ececf2;
+  --accent-foreground: #0b0b12;
   --destructive: #dc2626;
   --destructive-foreground: #ffffff;
-  --sidebar: #f4f4f5;
-  --sidebar-border: #e4e4e7;
+  --sidebar: #f3f3f7;
+  --sidebar-border: #e4e4ea;
+
+  --success: oklch(0.49 0.14 158);
+  --warning: oklch(0.55 0.14 62);
+  --info: oklch(0.5 0.15 240);
+  --danger: oklch(0.53 0.2 27);
+
+  --radius: 0.625rem;
+  --shadow-pop: 0 12px 32px -8px rgb(16 24 40 / 0.16), 0 4px 8px -4px rgb(16 24 40 / 0.06);
 }
 
 .dark {
-  --background: #09090b;
-  --foreground: #fafafa;
-  --card: #111114;
-  --card-foreground: #fafafa;
-  --muted: #1c1c21;
-  --muted-foreground: #a1a1aa;
-  --border: #27272a;
-  --input: #323238;
-  --ring: #d4d4d8;
-  --primary: #fafafa;
-  --primary-foreground: #09090b;
-  --secondary: #1c1c21;
+  --background: #09090c;
+  --foreground: #f6f6f8;
+  --card: #111116;
+  --card-foreground: #f6f6f8;
+  --muted: #1b1b22;
+  --muted-foreground: #a3a3b0;
+  --border: #26262e;
+  --input: #34343e;
+  --ring: oklch(0.7 0.16 270);
+  --primary: oklch(0.62 0.19 270);
+  --primary-foreground: #ffffff;
+  --primary-soft: oklch(0.24 0.065 270);
+  --secondary: #1b1b22;
   --secondary-foreground: #f4f4f5;
-  --accent: #24242a;
-  --accent-foreground: #fafafa;
+  --accent: #22222b;
+  --accent-foreground: #f6f6f8;
   --destructive: #ef4444;
   --destructive-foreground: #ffffff;
-  --sidebar: #0d0d10;
-  --sidebar-border: #222227;
+  --sidebar: #0d0d12;
+  --sidebar-border: #202028;
+
+  --success: oklch(0.77 0.14 158);
+  --warning: oklch(0.81 0.13 80);
+  --info: oklch(0.77 0.11 235);
+  --danger: oklch(0.74 0.16 25);
+
+  --shadow-pop: 0 12px 32px -8px rgb(0 0 0 / 0.55), 0 4px 8px -4px rgb(0 0 0 / 0.35);
 }
 
 @theme inline {
@@ -58,6 +83,7 @@
   --color-ring: var(--ring);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-accent: var(--accent);
@@ -66,30 +92,94 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-sidebar: var(--sidebar);
   --color-sidebar-border: var(--sidebar-border);
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-danger: var(--danger);
+  --shadow-pop: var(--shadow-pop);
+  --font-sans: "Be Vietnam Pro", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 * {
   border-color: var(--border);
 }
 
+html {
+  color-scheme: light;
+}
+html.dark {
+  color-scheme: dark;
+}
+
 body {
   font-family: var(--font-sans);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  letter-spacing: -0.003em;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: color-mix(in oklch, var(--primary) 22%, transparent);
+}
+
+@layer base {
+  /* Consistent keyboard focus ring for every interactive element,
+     including hand-rolled <button>s (chips, tabs, list items). */
+  :where(button, a, summary, [role="button"], [tabindex]:not([tabindex="-1"]), input[type="checkbox"], input[type="radio"]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Slim, theme-aware scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--muted-foreground) 32%, transparent) transparent;
 }
 
 /* Markdown rendering inside AI answers */
 .md-prose {
-  line-height: 1.68;
+  line-height: 1.7;
   font-size: 0.9375rem;
   color: var(--card-foreground);
 }
 .md-prose > * + * {
-  margin-top: 0.7rem;
+  margin-top: 0.75rem;
+}
+.md-prose h1,
+.md-prose h2,
+.md-prose h3,
+.md-prose h4 {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--foreground);
+}
+.md-prose h2 {
+  font-size: 1.0625rem;
+  margin-top: 1.15rem;
+}
+.md-prose h3 {
+  font-size: 0.96875rem;
+  margin-top: 0.95rem;
 }
 .md-prose p {
   white-space: pre-line;
   overflow-wrap: anywhere;
+}
+.md-prose a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .md-prose ul,
 .md-prose ol {
@@ -102,10 +192,10 @@ body {
   list-style-type: decimal;
 }
 .md-prose li + li {
-  margin-top: 0.25rem;
+  margin-top: 0.28rem;
 }
 .md-prose strong {
-  font-weight: 650;
+  font-weight: 600;
 }
 .md-prose code {
   font-size: 0.84em;
@@ -115,7 +205,8 @@ body {
 }
 .md-prose pre {
   padding: 0.85rem 1rem;
-  border-radius: 0.65rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
   background: var(--muted);
   overflow-x: auto;
 }
@@ -138,7 +229,7 @@ body {
 .md-prose th,
 .md-prose td {
   border: 1px solid var(--border);
-  padding: 0.45rem 0.65rem;
+  padding: 0.5rem 0.7rem;
   text-align: left;
 }
 .md-prose th {

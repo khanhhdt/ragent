@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import {
+  AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   FileText,
+  FolderOpen,
   History,
   RefreshCw,
   Search,
@@ -17,7 +20,16 @@ import {
 } from "lucide-react";
 import { api, apiWithHeaders, json, openSource } from "@/lib/api";
 import type { DocumentRow, DocumentSummary, DocumentVersionRow, TenantDirectory } from "@/lib/types";
-import { cn, documentExtensions, errorMessage, formatMediaType, splitCsv, toggleItem } from "@/lib/utils";
+import {
+  cn,
+  documentExtensions,
+  errorMessage,
+  formatDocumentCategory,
+  formatMediaType,
+  formatRole,
+  splitCsv,
+  toggleItem,
+} from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -355,30 +367,91 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
 
   return (
     <div className="space-y-5">
-      {/* KPI strip (counted across ALL readable documents, not just current page) */}
-      <div className="grid gap-3 sm:grid-cols-4">
-        <Card className="p-4">
-          <p className="text-xs font-medium text-muted-foreground">Tổng tài liệu</p>
-          <p className="mt-1 text-2xl font-semibold tracking-tight">{summary.total}</p>
-        </Card>
-        <Card className="p-4">
-          <p className="text-xs font-medium text-muted-foreground">Sẵn sàng tra cứu</p>
-          <p className="mt-1 text-2xl font-semibold tracking-tight text-emerald-600 dark:text-emerald-400">
-            {summary.ready}
-          </p>
-        </Card>
-        <Card className="p-4">
-          <p className="text-xs font-medium text-muted-foreground">Đang xử lý / chờ</p>
-          <p className="mt-1 text-2xl font-semibold tracking-tight text-sky-600 dark:text-sky-400">
-            {summary.processing + summary.queued}
-          </p>
-        </Card>
-        <Card className="p-4">
-          <p className="text-xs font-medium text-muted-foreground">Cần xử lý lỗi</p>
-          <p className="mt-1 text-2xl font-semibold tracking-tight text-red-600 dark:text-red-400">
-            {summary.failed}
-          </p>
-        </Card>
+      {/* KPI strip (clickable status filters across ALL readable documents) */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter("all");
+            setOffset(0);
+          }}
+          className={cn(
+            "flex cursor-pointer items-center justify-between rounded-xl border bg-card p-4 text-left shadow-xs transition-all hover:border-primary/40",
+            statusFilter === "all" ? "border-primary ring-2 ring-primary/15" : "border-border",
+          )}
+        >
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">Tổng tài liệu</p>
+            <p className="mt-1 text-2xl font-semibold tracking-tight text-foreground">{summary.total}</p>
+          </div>
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary-soft text-primary">
+            <FolderOpen className="h-5 w-5" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter(statusFilter === "ready" ? "all" : "ready");
+            setOffset(0);
+          }}
+          className={cn(
+            "flex cursor-pointer items-center justify-between rounded-xl border bg-card p-4 text-left shadow-xs transition-all hover:border-success/50",
+            statusFilter === "ready" ? "border-success ring-2 ring-success/20" : "border-border",
+          )}
+        >
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">Sẵn sàng tra cứu</p>
+            <p className="mt-1 text-2xl font-semibold tracking-tight text-success">{summary.ready}</p>
+          </div>
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-success/12 text-success">
+            <CheckCircle2 className="h-5 w-5" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter(statusFilter === "processing" ? "all" : "processing");
+            setOffset(0);
+          }}
+          className={cn(
+            "flex cursor-pointer items-center justify-between rounded-xl border bg-card p-4 text-left shadow-xs transition-all hover:border-info/50",
+            statusFilter === "processing" || statusFilter === "queued"
+              ? "border-info ring-2 ring-info/20"
+              : "border-border",
+          )}
+        >
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">Đang xử lý / chờ</p>
+            <p className="mt-1 text-2xl font-semibold tracking-tight text-info">
+              {summary.processing + summary.queued}
+            </p>
+          </div>
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-info/12 text-info">
+            <Clock className="h-5 w-5" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter(statusFilter === "failed" ? "all" : "failed");
+            setOffset(0);
+          }}
+          className={cn(
+            "flex cursor-pointer items-center justify-between rounded-xl border bg-card p-4 text-left shadow-xs transition-all hover:border-danger/50",
+            statusFilter === "failed" ? "border-danger ring-2 ring-danger/20" : "border-border",
+          )}
+        >
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">Cần xử lý lỗi</p>
+            <p className="mt-1 text-2xl font-semibold tracking-tight text-danger">{summary.failed}</p>
+          </div>
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-danger/12 text-danger">
+            <AlertTriangle className="h-5 w-5" />
+          </span>
+        </button>
       </div>
 
       {/* Drag & drop upload */}
@@ -387,16 +460,20 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
           e.preventDefault();
           setDragging(true);
         }}
-        onDragLeave={() => setDragging(false)}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDragging(false);
+          }
+        }}
         onDrop={handleDrop}
         className={cn(
           "transition-colors",
-          dragging && "border-primary bg-accent/40 ring-2 ring-primary/25",
+          dragging && "border-primary bg-primary-soft/50 ring-2 ring-primary/25",
         )}
       >
         <div className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
               <Upload className="h-5 w-5" />
             </div>
             <div>
@@ -461,13 +538,13 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
                   <div key={item.id} className="flex items-center justify-between gap-2">
                     <span className="flex min-w-0 items-center gap-1.5">
                       {item.status === "uploading" && <Spinner className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                      {item.status === "done" && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />}
-                      {item.status === "error" && <XCircle className="h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" />}
+                      {item.status === "done" && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />}
+                      {item.status === "error" && <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" />}
                       {item.status === "pending" && <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-border" />}
                       <span className="truncate font-medium">{item.name}</span>
                     </span>
                     {item.detail && (
-                      <span className="truncate text-red-600 dark:text-red-400">{item.detail}</span>
+                      <span className="truncate text-danger">{item.detail}</span>
                     )}
                   </div>
                 ))}
@@ -539,7 +616,7 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-border bg-muted/40 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <thead className="border-b border-border bg-muted/40 text-xs font-medium text-muted-foreground">
                 <tr>
                   <th className="w-10 px-4 py-3">
                     {manageableIdsOnPage.length > 0 && (
@@ -583,32 +660,32 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
                         <div className="min-w-0">
                           <div className="font-medium text-foreground break-words">{doc.title}</div>
                           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                            <Badge variant="outline" className="text-[11px]">
+                            <Badge variant="outline">
                               {formatMediaType(doc.media_type)}
                             </Badge>
                             {doc.source_id && (
-                              <Badge variant="info" className="text-[11px]">
+                              <Badge variant="info">
                                 nguồn: {doc.source_id}
                               </Badge>
                             )}
                             {doc.category && (
-                              <Badge variant="default" className="text-[11px]">
-                                {doc.category}
+                              <Badge variant="default">
+                                {formatDocumentCategory(doc.category)}
                               </Badge>
                             )}
                             {doc.effective_date && (
-                              <Badge variant="outline" className="text-[11px]">
+                              <Badge variant="outline">
                                 {doc.effective_date}
                               </Badge>
                             )}
                             {doc.tags?.map((tag) => (
-                              <Badge key={tag} variant="secondary" className="text-[11px]">
+                              <Badge key={tag} variant="secondary">
                                 #{tag}
                               </Badge>
                             ))}
                           </div>
                           {doc.error && (
-                            <p className="mt-1.5 text-xs text-red-600 dark:text-red-400">{doc.error}</p>
+                            <p className="mt-1.5 text-xs text-danger">{doc.error}</p>
                           )}
                         </div>
                       </div>
@@ -691,7 +768,7 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-8 w-8 text-red-600 hover:bg-red-500/10 hover:text-red-700 dark:text-red-400"
+                              className="h-8 w-8 text-danger hover:bg-danger/10"
                               aria-label={`Xóa ${doc.title}`}
                               disabled={busy}
                               onClick={() => setDeleteTarget(doc)}
@@ -764,7 +841,7 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-foreground">{version.filename}</p>
-                    <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                    <p className="mt-0.5 font-mono text-xs text-muted-foreground">
                       #{versionsList.length - idx} · {formatMediaType(version.media_type)} · sha256:{version.content_hash}
                     </p>
                   </div>
@@ -843,12 +920,12 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
                 <option value="">—</option>
                 {DOCUMENT_CATEGORIES.map((category) => (
                   <option key={category} value={category}>
-                    {category}
+                    {formatDocumentCategory(category)}
                   </option>
                 ))}
                 {metaDraft.category &&
                   !(DOCUMENT_CATEGORIES as readonly string[]).includes(metaDraft.category) && (
-                    <option value={metaDraft.category}>{metaDraft.category}</option>
+                    <option value={metaDraft.category}>{formatDocumentCategory(metaDraft.category)}</option>
                   )}
               </Select>
             </label>
@@ -1003,11 +1080,11 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
                               <span className="truncate font-semibold">
                                 {member.display_name || member.subject}
                               </span>
-                              <Badge variant="secondary" className="text-[10px]">
+                              <Badge variant="secondary">
                                 {member.department}
                               </Badge>
-                              <Badge variant="outline" className="text-[10px]">
-                                {member.role}
+                              <Badge variant="outline">
+                                {formatRole(member.role)}
                               </Badge>
                             </div>
                           </div>
@@ -1097,7 +1174,7 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
               <option value="">—</option>
               {DOCUMENT_CATEGORIES.map((category) => (
                 <option key={category} value={category}>
-                  {category}
+                  {formatDocumentCategory(category)}
                 </option>
               ))}
             </Select>

@@ -91,7 +91,7 @@ export function EvalPage() {
     }
     const payload = {
       version: "golden-feedback-draft",
-      description: "Các câu hỏi xuất từ phản hồi 👎 của người dùng để rà soát và bổ sung vào Golden Dataset.",
+      description: "Các câu hỏi xuất từ phản hồi chưa tốt của người dùng để rà soát và bổ sung vào Golden Dataset.",
       cases: items.map((item, idx) => ({
         id: `fb-${idx + 1}-${item.message_id.slice(0, 8)}`,
         language: /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(item.question)
@@ -272,7 +272,7 @@ export function EvalPage() {
             {variants.length > 0 && (
               <div className="mt-5 overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-border bg-muted/40 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <thead className="border-b border-border bg-muted/40 text-xs font-medium text-muted-foreground">
                     <tr>
                       <th className="px-3.5 py-2.5">Phương pháp</th>
                       {allMetricKeys.map((key) => (
@@ -329,7 +329,7 @@ export function EvalPage() {
 
             {categoryRows.length > 1 && (
               <div className="mt-6 border-t border-border pt-5">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   Phân tích theo nhóm câu hỏi (chế độ tối ưu nhất)
                 </h3>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -366,35 +366,36 @@ export function EvalPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold">Phản hồi người dùng (👍 / 👎)</h3>
+              <h3 className="text-sm font-semibold">Phản hồi người dùng</h3>
               {feedbackReport && (
                 <Badge variant="outline">{feedbackReport.summary.total} phản hồi</Badge>
               )}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Theo dõi mức độ hài lòng thực tế và xuất các ca bị 👎 sang mẫu Golden Dataset để cải thiện RAG liên tục.
+              Theo dõi mức độ hài lòng thực tế và xuất các ca cần xem lại sang mẫu Golden Dataset để cải thiện RAG liên tục.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg bg-muted p-0.5">
               {(
                 [
-                  ["all", "Tất cả"],
-                  ["down", "Cần xem lại (👎)"],
-                  ["up", "Hữu ích (👍)"],
+                  { value: "all", label: "Tất cả", icon: null },
+                  { value: "down", label: "Cần xem lại", icon: ThumbsDown },
+                  { value: "up", label: "Hữu ích", icon: ThumbsUp },
                 ] as const
-              ).map(([value, label]) => (
+              ).map(({ value, label, icon: Icon }) => (
                 <button
                   key={value}
                   type="button"
                   onClick={() => setFeedbackFilter(value)}
                   className={cn(
-                    "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                     feedbackFilter === value
                       ? "bg-card text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
+                  {Icon && <Icon className="h-3 w-3" />}
                   {label}
                 </button>
               ))}
@@ -438,13 +439,13 @@ export function EvalPage() {
             </div>
             <div className="rounded-lg border border-border bg-muted/30 p-3">
               <p className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                <ThumbsUp className="h-3 w-3 text-emerald-600 dark:text-emerald-400" /> Hữu ích
+                <ThumbsUp className="h-3.5 w-3.5 text-success" /> Hữu ích
               </p>
               <p className="mt-1 font-mono text-lg font-semibold">{feedbackReport.summary.up}</p>
             </div>
             <div className="rounded-lg border border-border bg-muted/30 p-3">
               <p className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                <ThumbsDown className="h-3 w-3 text-amber-600 dark:text-amber-400" /> Cần xem lại
+                <ThumbsDown className="h-3.5 w-3.5 text-warning" /> Cần xem lại
               </p>
               <p className="mt-1 font-mono text-lg font-semibold">{feedbackReport.summary.down}</p>
             </div>
@@ -453,7 +454,7 @@ export function EvalPage() {
 
         {feedbackReport && Object.keys(feedbackReport.summary.by_reason).length > 0 && (
           <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-muted-foreground">Phân loại lỗi 👎:</span>
+            <span className="text-muted-foreground">Phân loại lý do chưa tốt:</span>
             {Object.entries(feedbackReport.summary.by_reason).map(([reason, count]) => (
               <Badge key={reason} variant="warning">
                 {feedbackReasonLabels[reason] || reason}: {count}
@@ -467,7 +468,7 @@ export function EvalPage() {
             <EmptyState
               icon={<ThumbsUp className="h-5 w-5" />}
               title="Chưa có phản hồi nào"
-              description="Khi người dùng bấm 👍 hoặc 👎 dưới câu trả lời ở tab Hỏi đáp, log sẽ hiển thị tại đây."
+              description="Khi người dùng đánh giá hữu ích hoặc chưa tốt dưới câu trả lời ở tab Hỏi đáp, log sẽ hiển thị tại đây."
             />
           ) : (
             <div className="divide-y divide-border rounded-lg border border-border">

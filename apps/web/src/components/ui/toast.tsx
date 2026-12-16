@@ -52,20 +52,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             key={item.id}
             role="status"
             className={cn(
-              "pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-card px-3.5 py-3 text-sm text-card-foreground shadow-lg",
-              item.kind === "error" && "border-red-500/40",
-              item.kind === "success" && "border-emerald-500/35",
+              "pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-card px-3.5 py-3 text-sm text-card-foreground shadow-pop",
+              item.kind === "error" && "border-danger/40",
+              item.kind === "success" && "border-success/35",
               item.kind === "info" && "border-border",
             )}
           >
             {item.kind === "success" && (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
             )}
             {item.kind === "error" && (
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
             )}
             {item.kind === "info" && (
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-info" />
             )}
             <span className="flex-1 leading-snug">{item.message}</span>
             <button

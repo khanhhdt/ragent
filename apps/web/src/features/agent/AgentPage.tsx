@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   ArrowRight,
   CalendarDays,
@@ -17,12 +17,12 @@ import {
 } from "lucide-react";
 import { api, json } from "@/lib/api";
 import type { AttachmentItem, CatalogItem, DocumentRow, Profile, Run, WorkflowOption, WorkflowRouteSuggestion } from "@/lib/types";
-import { cn, errorMessage, formatCurrency } from "@/lib/utils";
+import { cn, errorMessage, formatCurrency, formatWorkflow } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState, ErrorAlert, Spinner } from "@/components/ui/empty";
-import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 import { RunDetailsCard } from "./RunDetailsCard";
 
@@ -323,13 +323,14 @@ export function AgentPage({ profile }: { profile?: Profile }) {
       <Card className="p-5">
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
-            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="text-xs font-medium text-muted-foreground">
               Chọn quy trình nghiệp vụ ({workflows.length})
             </span>
             <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
               {workflows.map((wf) => {
                 const Icon = WORKFLOW_ICONS[wf.id] || Workflow;
                 const active = selected === wf.id;
+                const suggested = routeHint?.workflow_id === wf.id;
                 return (
                   <button
                     key={wf.id}
@@ -341,7 +342,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                     className={cn(
                       "flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-left transition-colors",
                       active
-                        ? "border-primary bg-accent/60"
+                        ? "border-primary bg-primary-soft/60 ring-1 ring-primary/20"
                         : "border-border bg-card hover:border-primary/40 hover:bg-muted/40",
                     )}
                   >
@@ -353,8 +354,15 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                     >
                       <Icon className="h-4 w-4" />
                     </span>
-                    <div className="min-w-0">
-                      <strong className="block truncate text-sm font-semibold">{wf.title}</strong>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <strong className="truncate text-sm font-semibold text-foreground">{wf.title}</strong>
+                        {suggested && (
+                          <Badge variant="default" className="shrink-0">
+                            <Sparkles className="h-3 w-3" /> Gợi ý
+                          </Badge>
+                        )}
+                      </div>
                       <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
                         {wf.description || wf.id}
                       </span>
@@ -367,7 +375,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
 
           {selected === "purchase" && catalog.length > 0 && (
             <div className="space-y-1.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <Package className="h-3.5 w-3.5" />
                 Danh mục kho sẵn có (bấm để điền nhanh)
               </span>
@@ -392,7 +400,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
 
           {selected === "document-publish" && readyDocs.length > 0 && (
             <div className="space-y-1.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <FileText className="h-3.5 w-3.5" />
                 Tài liệu của bạn đang sẵn sàng (bấm để chọn nhanh)
               </span>
@@ -414,7 +422,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
 
           {samplePrompts.length > 0 && (
             <div className="space-y-1.5">
-              <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="text-xs font-medium text-muted-foreground">
                 Mẫu yêu cầu nhanh
               </span>
               <div className="flex flex-wrap gap-2">
@@ -432,49 +440,66 @@ export function AgentPage({ profile }: { profile?: Profile }) {
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="agent-request-input"
-              className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-            >
-              Mô tả yêu cầu
-            </label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                id="agent-request-input"
-                value={request}
-                maxLength={2000}
-                onChange={(e) => {
-                  setRequest(e.target.value);
-                  setRouteHint(null);
-                }}
-                placeholder={activeWorkflow?.placeholder || "Nhập yêu cầu nghiệp vụ của bạn…"}
-                className="h-10 flex-1"
-              />
-              {workflows.length > 1 && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="lg"
-                  disabled={routing || !request.trim()}
-                  onClick={() => void handleAutoRoute()}
-                  title="Tự động gợi ý quy trình phù hợp nhất từ mô tả"
-                >
-                  {routing ? <Spinner /> : <Sparkles className="h-4 w-4" />}
-                  Gợi ý luồng
-                </Button>
-              )}
-              <Button type="submit" size="lg" disabled={busy || !selected || !request.trim()}>
-                {busy ? <Spinner /> : null}
-                Gửi yêu cầu <ArrowRight className="h-4 w-4" />
-              </Button>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="agent-request-input"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                Mô tả yêu cầu
+              </label>
+              <span className="text-xs text-muted-foreground">Ctrl/Cmd + Enter để gửi nhanh</span>
             </div>
-            {routeHint && (
-              <p className="text-xs text-muted-foreground">
-                Đã chọn <strong className="text-foreground">{routeHint.workflow_id}</strong> (độ tin cậy{" "}
-                {Math.round(routeHint.confidence * 100)}%): {routeHint.reason}
-              </p>
-            )}
+            <Textarea
+              id="agent-request-input"
+              rows={2}
+              value={request}
+              maxLength={2000}
+              onChange={(e) => {
+                setRequest(e.target.value);
+                setRouteHint(null);
+              }}
+              onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !busy && selected && request.trim()) {
+                  e.preventDefault();
+                  void handleSubmit(e as unknown as FormEvent);
+                }
+              }}
+              placeholder={activeWorkflow?.placeholder || "Nhập mô tả chi tiết yêu cầu nghiệp vụ của bạn…"}
+              className="min-h-[76px]"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                {routeHint && (
+                  <p className="text-xs text-muted-foreground">
+                    Đã chọn{" "}
+                    <strong className="text-primary">
+                      {workflows.find((w) => w.id === routeHint.workflow_id)?.title ||
+                        formatWorkflow(routeHint.workflow_id)}
+                    </strong>{" "}
+                    (độ tin cậy {Math.round(routeHint.confidence * 100)}%): {routeHint.reason}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {workflows.length > 1 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={routing || !request.trim()}
+                    onClick={() => void handleAutoRoute()}
+                    title="Tự động gợi ý quy trình phù hợp nhất từ mô tả"
+                  >
+                    {routing ? <Spinner /> : <Sparkles className="h-4 w-4 text-primary" />}
+                    Gợi ý luồng
+                  </Button>
+                )}
+                <Button type="submit" disabled={busy || !selected || !request.trim()}>
+                  {busy ? <Spinner /> : null}
+                  Gửi yêu cầu <ArrowRight className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
           </div>
 
           <ErrorAlert error={error} />
@@ -498,7 +523,14 @@ export function AgentPage({ profile }: { profile?: Profile }) {
               >
                 {item.label}
                 {typeof item.count === "number" && item.count > 0 && (
-                  <span className="rounded-full bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 text-xs font-semibold",
+                      statusTab === item.id
+                        ? "bg-white/20 text-primary-foreground"
+                        : "bg-warning/15 text-warning",
+                    )}
+                  >
                     {item.count}
                   </span>
                 )}
@@ -538,6 +570,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
             <Card className="divide-y divide-border overflow-hidden">
               {filteredRuns.map((item) => {
                 const isSelected = activeRun?.id === item.id;
+                const WfIcon = (item.workflow_id && WORKFLOW_ICONS[item.workflow_id]) || Workflow;
                 return (
                   <button
                     key={item.id}
@@ -545,18 +578,19 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                     onClick={() => setSelectedRunId(item.id)}
                     className={cn(
                       "flex w-full cursor-pointer flex-col gap-1.5 p-3.5 text-left transition-colors",
-                      isSelected ? "bg-accent/70" : "hover:bg-muted/45",
+                      isSelected ? "bg-primary-soft/60" : "hover:bg-muted/45",
                     )}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <Badge variant="outline" className="text-[11px]">
-                        {item.workflow_id || "workflow"}
+                      <Badge variant="outline">
+                        <WfIcon className="h-3 w-3 text-primary" />
+                        {formatWorkflow(item.workflow_id)}
                       </Badge>
                       <StatusBadge value={item.status} />
                     </div>
                     <p className="line-clamp-2 text-sm font-medium text-foreground">{item.request}</p>
                     {item.created_at && (
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-xs text-muted-foreground">
                         {new Date(item.created_at).toLocaleString("vi-VN")}
                       </span>
                     )}

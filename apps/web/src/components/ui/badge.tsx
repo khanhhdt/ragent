@@ -4,13 +4,13 @@ import { cn, statusLabels } from "@/lib/utils";
 type BadgeVariant = "default" | "secondary" | "outline" | "success" | "info" | "warning" | "destructive";
 
 const badgeVariants: Record<BadgeVariant, string> = {
-  default: "bg-primary/12 text-primary border-primary/20",
+  default: "bg-primary-soft text-primary border-primary/20",
   secondary: "bg-muted text-muted-foreground border-transparent",
   outline: "bg-transparent text-foreground border-border",
-  success: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/20",
-  info: "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/20",
-  warning: "bg-amber-500/14 text-amber-800 dark:text-amber-300 border-amber-500/25",
-  destructive: "bg-red-500/12 text-red-700 dark:text-red-300 border-red-500/25",
+  success: "bg-success/12 text-success border-success/20",
+  info: "bg-info/12 text-info border-info/20",
+  warning: "bg-warning/14 text-warning border-warning/25",
+  destructive: "bg-danger/12 text-danger border-danger/25",
 };
 
 export function Badge({
@@ -57,10 +57,10 @@ export function StatusBadge({ value }: { value: string }) {
       <span
         className={cn(
           "h-1.5 w-1.5 rounded-full",
-          variant === "success" && "bg-emerald-500",
-          variant === "info" && "bg-sky-500 animate-pulse",
-          variant === "warning" && "bg-amber-500",
-          variant === "destructive" && "bg-red-500",
+          variant === "success" && "bg-success",
+          variant === "info" && "bg-info animate-pulse",
+          variant === "warning" && "bg-warning",
+          variant === "destructive" && "bg-danger",
           variant === "secondary" && "bg-muted-foreground/60",
         )}
       />

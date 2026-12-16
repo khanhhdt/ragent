@@ -71,7 +71,7 @@ export function SourcePreviewPane({
       {!hideHeader && (
         <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3.5">
           <div className="flex min-w-0 items-start gap-2.5">
-            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-foreground">
+            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary">
               <FileText className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -114,7 +114,7 @@ export function SourcePreviewPane({
 
         {selection.headings && selection.headings.length > 0 && (
           <div className="space-y-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="text-xs font-medium text-muted-foreground">
               Vị trí trong tài liệu
             </span>
             <p className="text-xs text-foreground/90">{selection.headings.join(" › ")}</p>
@@ -122,8 +122,8 @@ export function SourcePreviewPane({
         )}
 
         <div className="space-y-1.5">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-            <Quote className="h-3 w-3" /> Đoạn trích dẫn đối chiếu
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Quote className="h-3.5 w-3.5" /> Đoạn trích dẫn đối chiếu
           </span>
           <blockquote className="rounded-lg border-l-3 border-primary bg-muted/60 px-3.5 py-3 text-sm leading-relaxed text-foreground whitespace-pre-line">
             {selection.quote}
@@ -159,8 +159,8 @@ export function SourcePreviewPane({
 
         {textPreview !== null && (
           <div className="space-y-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-              <BookOpen className="h-3 w-3" /> Nội dung tệp gốc
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <BookOpen className="h-3.5 w-3.5" /> Nội dung tệp gốc
             </span>
             <pre className="max-h-[420px] overflow-auto rounded-lg border border-border bg-muted/40 p-3 text-xs leading-relaxed whitespace-pre-wrap">
               {textPreview}

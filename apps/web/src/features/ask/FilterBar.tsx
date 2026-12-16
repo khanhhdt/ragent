@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Calendar, FileText, FolderKanban, Layers, Search, Tag, Users, X } from "lucide-react";
 import type { DocumentRow, Facets } from "@/lib/types";
-import { cn, formatMediaType, toggleItem } from "@/lib/utils";
+import { cn, formatDocumentCategory, formatMediaType, toggleItem } from "@/lib/utils";
 import { Input, Select } from "@/components/ui/input";
 
 export interface FilterState {
@@ -64,7 +64,7 @@ export function ActiveFilterPills({
   for (const category of value.categories) {
     pills.push({
       key: `cat-${category}`,
-      label: `Phân loại: ${category}`,
+      label: `Phân loại: ${formatDocumentCategory(category)}`,
       remove: () => onChange({ ...value, categories: value.categories.filter((item) => item !== category) }),
     });
   }
@@ -115,7 +115,7 @@ export function ActiveFilterPills({
 
   return (
     <div className={cn("mt-3 flex flex-wrap items-center gap-1.5", className)} aria-label="Bộ lọc đang áp dụng">
-      <span className="text-[11px] font-medium text-muted-foreground">Đang lọc:</span>
+      <span className="text-xs font-medium text-muted-foreground">Đang lọc:</span>
       {pills.map((pill) => (
         <span
           key={pill.key}
@@ -226,7 +226,7 @@ export function FilterBar({
                   selected={value.categories.includes(category)}
                   onClick={() => onChange({ ...value, categories: toggleItem(value.categories, category) })}
                 >
-                  {category}
+                  {formatDocumentCategory(category)}
                 </FilterChip>
               ))}
             </div>
