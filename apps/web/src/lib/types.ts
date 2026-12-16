@@ -5,6 +5,10 @@ export type Profile = {
   tenant_id: string;
   role: string;
   department: string;
+  display_name?: string | null;
+  job_title?: string | null;
+  has_avatar?: boolean;
+  avatar_version?: string | null;
   model: string;
   can_approve?: boolean;
   can_manage_members?: boolean;
@@ -15,9 +19,12 @@ export type ManagedMember = {
   id: string;
   subject: string;
   display_name: string | null;
+  job_title?: string | null;
   department: string;
   role: "employee" | "manager" | "admin" | "operator" | string;
   active: boolean;
+  has_avatar?: boolean;
+  avatar_version?: string | null;
   username?: string | null;
   email?: string | null;
 };

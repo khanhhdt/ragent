@@ -1,8 +1,8 @@
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Index, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column
 
 
 def new_id() -> str:
@@ -40,6 +40,10 @@ class Member(Base):
     issuer: Mapped[str] = mapped_column(String(400))
     subject: Mapped[str] = mapped_column(String(255))
     display_name: Mapped[str | None] = mapped_column(String(120))
+    display_name_custom: Mapped[bool] = mapped_column(default=False)
+    job_title: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    avatar_bytes: Mapped[bytes | None] = deferred(mapped_column(LargeBinary, nullable=True))
+    avatar_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     department: Mapped[str] = mapped_column(String(100))
     role: Mapped[str] = mapped_column(String(20))
     active: Mapped[bool] = mapped_column(default=True)

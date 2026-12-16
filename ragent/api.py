@@ -20,7 +20,7 @@ from ragent.agent.workflows import approver_roles, has_active_delegation
 from ragent.config import Settings
 from ragent.gateway import GatewayUnavailable
 from ragent.ingestion.routes import create_router as create_ingestion_router
-from ragent.members_routes import create_router as create_members_router
+from ragent.members_routes import create_router as create_members_router, serialize_profile
 from ragent.models import Job, Member, RateLimitCounter, utcnow
 from ragent.observability import HTTP_REQUESTS, operation, setup_tracing
 from ragent.rag.retrieval import ProviderForbidden, RetrievalUnavailable
@@ -138,15 +138,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     @app.get("/v1/me")
     def me(db: DB, member: Actor):
-        return {
-            "id": member.id, "tenant_id": member.tenant_id, "role": member.role,
-            "department": member.department, "model": services.gateway.model,
-            "can_approve": settings.agent_enabled and (
-                member.role in approver_roles(settings) or has_active_delegation(db, member)
-            ),
-            "can_manage_members": member.role == "admin",
-            "features": {"rag": settings.rag_enabled, "agent": settings.agent_enabled},
-        }
+        return serialize_profile(db, member, settings, services)
 
     app.include_router(create_members_router(settings, services, DB, Actor))
 
@@ -160,7 +152,9 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             "members": [
                 {
                     "id": item.id, "subject": item.subject, "display_name": item.display_name,
-                    "department": item.department, "role": item.role,
+                    "job_title": item.job_title, "department": item.department, "role": item.role,
+                    "has_avatar": item.avatar_updated_at is not None,
+                    "avatar_version": item.avatar_updated_at.isoformat() if item.avatar_updated_at else None,
                 }
                 for item in rows
             ],

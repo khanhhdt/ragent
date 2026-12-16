@@ -5,8 +5,10 @@ import {
   ArrowRight,
   BookOpen,
   Boxes,
+  ChevronsUpDown,
   FileSearch,
   FlaskConical,
+  KeyRound,
   Lock,
   LogOut,
   Menu,
@@ -19,18 +21,29 @@ import {
   Search,
   ShieldCheck,
   Sun,
+  UserCog,
   Users,
   Workflow,
 } from "lucide-react";
 import { api, auth, initializeAuth } from "@/lib/api";
 import { queryKeys } from "@/lib/query";
 import type { Profile, Tab } from "@/lib/types";
-import { cn, errorMessage, formatRole, getInitials } from "@/lib/utils";
+import { cn, errorMessage, formatRole } from "@/lib/utils";
 import { CommandMenu, type CommandItem, type ThemeMode } from "@/components/command-menu";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { ProfileDialog, type ProfileDialogTab } from "@/components/profile-dialog";
+import { UserAvatar } from "@/components/user-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ErrorAlert, Spinner } from "@/components/ui/empty";
 import { Sheet } from "@/components/ui/sheet";
 import { PageSkeleton } from "@/components/ui/skeleton";
@@ -244,6 +257,10 @@ export function App() {
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [profileDialog, setProfileDialog] = useState<{ open: boolean; tab: ProfileDialogTab }>({
+    open: false,
+    tab: "profile",
+  });
   const [askResetSignal, setAskResetSignal] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(readInitialTheme);
 
@@ -384,6 +401,13 @@ export function App() {
         },
       });
     }
+    navCommands.push({
+      id: "profile-settings",
+      label: "Hồ sơ & Cài đặt tài khoản",
+      group: "Tài khoản",
+      icon: <UserCog className="h-4 w-4" />,
+      onSelect: () => setProfileDialog({ open: true, tab: "profile" }),
+    });
     return navCommands;
   }, [visibleNav, profile, currentNav, navigate]);
 
@@ -511,7 +535,8 @@ export function App() {
   }
 
   const username = String(auth.tokenParsed?.preferred_username || "Người dùng");
-  const initials = getInitials(username);
+  const email = typeof auth.tokenParsed?.email === "string" ? auth.tokenParsed.email : undefined;
+  const displayName = profile.display_name || username;
   const roleDisplay = formatRole(profile.role);
 
   const renderNavList = (isMobile = false) => (
@@ -599,44 +624,81 @@ export function App() {
         ))}
       </nav>
 
-      <div className="border-t border-sidebar-border p-3">
-        <div
-          className={cn(
-            "flex items-center gap-2.5",
-            collapsed && !isMobile && "flex-col justify-center gap-2",
-          )}
-        >
-          <SimpleTooltip
-            label={`${username} · ${profile.department} · ${roleDisplay}`}
-            side="right"
-            disabled={!collapsed || isMobile}
-          >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary-soft-foreground ring-1 ring-primary/20">
-              {initials}
-            </span>
-          </SimpleTooltip>
-          {(!collapsed || isMobile) && (
-            <div className="min-w-0 flex-1">
-              <strong className="block truncate text-xs font-semibold text-foreground">
-                {username}
-              </strong>
-              <span className="block truncate text-xs text-muted-foreground">
-                {profile.department} · {roleDisplay}
-              </span>
-            </div>
-          )}
-          <SimpleTooltip label="Đăng xuất" side={collapsed && !isMobile ? "right" : "top"}>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label="Đăng xuất"
-              onClick={() => void auth.logout()}
+      <div className="border-t border-sidebar-border p-2.5">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="Mở menu tài khoản"
+              title={
+                collapsed && !isMobile
+                  ? `${displayName} · ${profile.department} · ${roleDisplay}`
+                  : undefined
+              }
+              className={cn(
+                "flex w-full cursor-pointer items-center gap-2.5 rounded-xl p-1.5 text-left transition-colors hover:bg-muted/90",
+                collapsed && !isMobile && "justify-center",
+              )}
             >
-              <LogOut className="h-4 w-4" />
-            </Button>
-          </SimpleTooltip>
-        </div>
+              <UserAvatar
+                memberId={profile.id}
+                name={displayName}
+                hasAvatar={Boolean(profile.has_avatar)}
+                avatarVersion={profile.avatar_version}
+                size="sm"
+              />
+              {(!collapsed || isMobile) && (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <strong className="block truncate text-xs font-semibold text-foreground">
+                      {displayName}
+                    </strong>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {profile.job_title || `${profile.department} · ${roleDisplay}`}
+                    </span>
+                  </div>
+                  <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                </>
+              )}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            side={collapsed && !isMobile ? "right" : "top"}
+            align="start"
+            className="w-56"
+          >
+            <DropdownMenuLabel className="font-normal">
+              <p className="truncate text-xs font-semibold text-foreground">{displayName}</p>
+              <p className="truncate text-xs text-muted-foreground">
+                @{username} · {profile.department} · {roleDisplay}
+              </p>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => {
+                setMobileMenuOpen(false);
+                setProfileDialog({ open: true, tab: "profile" });
+              }}
+            >
+              <UserCog className="h-3.5 w-3.5 text-muted-foreground" />
+              Hồ sơ & Ảnh đại diện
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                setMobileMenuOpen(false);
+                setProfileDialog({ open: true, tab: "security" });
+              }}
+            >
+              <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
+              Đổi mật khẩu & Giao diện
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onSelect={() => void auth.logout()}>
+              <LogOut className="h-3.5 w-3.5" />
+              Đăng xuất
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );
@@ -807,6 +869,18 @@ export function App() {
         items={commandItems}
         themeMode={themeMode}
         onSelectTheme={selectTheme}
+      />
+
+      <ProfileDialog
+        open={profileDialog.open}
+        initialTab={profileDialog.tab}
+        onClose={() => setProfileDialog((prev) => ({ ...prev, open: false }))}
+        profile={profile}
+        username={username}
+        email={email}
+        themeMode={themeMode}
+        onSelectTheme={selectTheme}
+        onProfileChange={setProfile}
       />
     </div>
   );

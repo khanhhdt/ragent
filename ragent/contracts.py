@@ -394,3 +394,16 @@ class MemberResetPasswordRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     password: Password
     temporary: bool = True
+
+
+class ProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: DisplayName | None = None
+    job_title: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def normalize_job_title(self):
+        if self.job_title is not None:
+            cleaned = self.job_title.strip()
+            self.job_title = cleaned or None
+        return self

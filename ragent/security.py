@@ -43,12 +43,13 @@ def authenticate(db: Session, token: str, settings: Settings) -> Member:
         groups = claims.get(settings.oidc_groups_claim)
         if not group or not isinstance(groups, list) or group not in groups:
             raise HTTPException(403, "Corporate group membership required")
-    raw_name = claims.get("name") or claims.get("preferred_username") or claims.get("email")
-    if isinstance(raw_name, str):
-        cleaned_name = raw_name.strip()[:120]
-        if cleaned_name and cleaned_name != member.display_name:
-            member.display_name = cleaned_name
-            db.commit()
+    if not member.display_name_custom:
+        raw_name = claims.get("name") or claims.get("preferred_username") or claims.get("email")
+        if isinstance(raw_name, str):
+            cleaned_name = raw_name.strip()[:120]
+            if cleaned_name and cleaned_name != member.display_name:
+                member.display_name = cleaned_name
+                db.commit()
     return member
 
 

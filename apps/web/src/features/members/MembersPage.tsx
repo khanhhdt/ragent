@@ -20,7 +20,8 @@ import {
 import { api, apiWithHeaders, json } from "@/lib/api";
 import { queryKeys } from "@/lib/query";
 import type { ManagedMember } from "@/lib/types";
-import { cn, errorMessage, formatRole, getInitials } from "@/lib/utils";
+import { cn, errorMessage, formatRole } from "@/lib/utils";
+import { UserAvatar } from "@/components/user-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -515,9 +516,13 @@ export function MembersPage({ currentMemberId }: { currentMemberId: string }) {
                   <div key={item.id} className="space-y-2.5 p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary-soft-foreground">
-                          {getInitials(name)}
-                        </span>
+                        <UserAvatar
+                          memberId={item.id}
+                          name={name}
+                          hasAvatar={Boolean(item.has_avatar)}
+                          avatarVersion={item.avatar_version}
+                          size="md"
+                        />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="truncate text-sm font-semibold text-foreground">
@@ -526,6 +531,7 @@ export function MembersPage({ currentMemberId }: { currentMemberId: string }) {
                             {isSelf && <Badge variant="default">Bạn</Badge>}
                           </div>
                           <p className="truncate text-xs text-muted-foreground">
+                            {item.job_title ? `${item.job_title} · ` : ""}
                             {item.username ? `@${item.username}` : item.subject.slice(0, 12)}
                             {item.email ? ` · ${item.email}` : ""}
                           </p>
@@ -573,15 +579,20 @@ export function MembersPage({ currentMemberId }: { currentMemberId: string }) {
                       >
                         <td className="px-4 py-3.5">
                           <div className="flex items-center gap-3">
-                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary-soft-foreground ring-1 ring-primary/15">
-                              {getInitials(name)}
-                            </span>
+                            <UserAvatar
+                              memberId={item.id}
+                              name={name}
+                              hasAvatar={Boolean(item.has_avatar)}
+                              avatarVersion={item.avatar_version}
+                              size="md"
+                            />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <span className="truncate font-medium text-foreground">{name}</span>
                                 {isSelf && <Badge variant="default">Bạn</Badge>}
                               </div>
                               <p className="truncate text-xs text-muted-foreground">
+                                {item.job_title ? `${item.job_title} · ` : ""}
                                 {item.username ? `@${item.username}` : `sub:${item.subject.slice(0, 12)}…`}
                                 {item.email ? ` · ${item.email}` : ""}
                               </p>

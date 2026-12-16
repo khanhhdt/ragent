@@ -1,5 +1,7 @@
+from io import BytesIO
 from uuid import uuid4
 
+from PIL import Image
 import pytest
 
 from ragent.keycloak_admin import IdentityConflict, IdentityNotFound
@@ -219,3 +221,65 @@ def test_members_admin_tenant_isolation(env):
         json={"active": False},
     )
     assert cross_tenant.status_code == 404
+
+
+def test_self_profile_and_avatar_lifecycle(env):
+    # User updates their own display name and job title
+    updated = env.client.patch(
+        "/v1/me",
+        headers=env.auth("alice", preferred_username="Alice Old JWT"),
+        json={"display_name": "Nguyễn Thảo My", "job_title": "Chuyên viên vận hành"},
+    ).raise_for_status().json()
+    assert updated["display_name"] == "Nguyễn Thảo My"
+    assert updated["job_title"] == "Chuyên viên vận hành"
+    assert updated["has_avatar"] is False
+
+    # Subsequent request with old JWT preferred_username claim MUST NOT overwrite custom display_name
+    me_after = env.client.get(
+        "/v1/me",
+        headers=env.auth("alice", preferred_username="Alice Old JWT"),
+    ).raise_for_status().json()
+    assert me_after["display_name"] == "Nguyễn Thảo My"
+    assert me_after["job_title"] == "Chuyên viên vận hành"
+
+    # Non-image upload is rejected cleanly with 400
+    bad_upload = env.client.put(
+        "/v1/me/avatar",
+        headers=env.auth("alice"),
+        files={"file": ("hack.png", b"not an image at all", "image/png")},
+    )
+    assert bad_upload.status_code == 400
+
+    # Valid rectangular PNG is center-cropped to 256x256 WebP and stored in DB
+    buf = BytesIO()
+    Image.new("RGB", (400, 200), color=(79, 70, 229)).save(buf, format="PNG")
+    upload = env.client.put(
+        "/v1/me/avatar",
+        headers=env.auth("alice"),
+        files={"file": ("avatar.png", buf.getvalue(), "image/png")},
+    ).raise_for_status().json()
+    assert upload["has_avatar"] is True
+    assert upload["avatar_version"]
+
+    # Same-tenant colleague (linh) can fetch alice's avatar as 256x256 WebP
+    avatar_resp = env.client.get(
+        f"/v1/members/{me_after['id']}/avatar",
+        headers=env.auth("linh"),
+    )
+    assert avatar_resp.status_code == 200
+    assert avatar_resp.headers["content-type"] == "image/webp"
+    with Image.open(BytesIO(avatar_resp.content)) as stored:
+        assert stored.format == "WEBP"
+        assert stored.size == (256, 256)
+
+    # Cross-tenant user (bob) cannot view alice's avatar
+    cross_avatar = env.client.get(
+        f"/v1/members/{me_after['id']}/avatar",
+        headers=env.auth("bob"),
+    )
+    assert cross_avatar.status_code == 404
+
+    # User deletes avatar -> 404 afterwards
+    deleted = env.client.delete("/v1/me/avatar", headers=env.auth("alice")).raise_for_status().json()
+    assert deleted["has_avatar"] is False
+    assert env.client.get(f"/v1/members/{me_after['id']}/avatar", headers=env.auth("alice")).status_code == 404

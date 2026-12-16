@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CommandMenu } from "@/components/command-menu";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { MarkdownContent } from "@/components/markdown";
+import { ProfileDialog } from "@/components/profile-dialog";
 import { ToastProvider } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApprovalsPage } from "@/features/approvals/ApprovalsPage";
@@ -363,5 +364,56 @@ describe("MembersPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /Thêm thành viên/i }));
     expect(screen.getByText("Thêm thành viên mới")).toBeInTheDocument();
     expect(screen.getByLabelText(/Tên đăng nhập/i)).toBeInTheDocument();
+  });
+});
+
+describe("ProfileDialog", () => {
+  it("submits updated display_name and job_title to PATCH /v1/me", async () => {
+    const onProfileChange = vi.fn();
+    const updatedProfile = {
+      id: "m-alice",
+      tenant_id: "t-alpha",
+      role: "employee",
+      department: "ops",
+      display_name: "Nguyễn Thảo My",
+      job_title: "Chuyên viên vận hành",
+      has_avatar: false,
+      avatar_version: null,
+      model: "fake",
+      features: { rag: true, agent: true },
+    };
+    vi.mocked(api).mockResolvedValue(updatedProfile);
+
+    renderWithProviders(
+      <ProfileDialog
+        open
+        onClose={vi.fn()}
+        profile={{ ...updatedProfile, display_name: "alice", job_title: null }}
+        username="alice"
+        email="alice@ragent.test"
+        themeMode="system"
+        onSelectTheme={vi.fn()}
+        onProfileChange={onProfileChange}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Tên hiển thị"), {
+      target: { value: "Nguyễn Thảo My" },
+    });
+    fireEvent.change(screen.getByLabelText(/Chức danh/i), {
+      target: { value: "Chuyên viên vận hành" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Lưu thay đổi/i }));
+
+    await waitFor(() => {
+      expect(vi.mocked(api)).toHaveBeenCalledWith(
+        "/v1/me",
+        expect.objectContaining({
+          method: "PATCH",
+          body: expect.stringContaining("Nguyễn Thảo My"),
+        }),
+      );
+      expect(onProfileChange).toHaveBeenCalledWith(updatedProfile);
+    });
   });
 });
