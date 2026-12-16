@@ -29,6 +29,9 @@ def authenticate(db: Session, token: str, settings: Settings) -> Member:
             issuer=settings.oidc_issuer,
             options={"require": ["exp", "iat", "sub", "iss", "aud"]},
         )
+        token_type = claims.get("typ")
+        if token_type is not None and str(token_type).lower() != "bearer":
+            raise jwt.InvalidTokenError("Unexpected token type")
     except (jwt.PyJWTError, ValueError):
         raise HTTPException(401, "Invalid access token", headers={"WWW-Authenticate": "Bearer"}) from None
     member = db.scalar(

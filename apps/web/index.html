@@ -6,18 +6,7 @@
     <meta name="theme-color" content="#f8f8fa" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Ragent · Tri thức nội bộ</title>
-    <script>
-      (function () {
-        var saved = localStorage.getItem("ragent-theme") || "system";
-        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-        var isDark = saved === "dark" || (saved !== "light" && prefersDark);
-        if (isDark) {
-          document.documentElement.classList.add("dark");
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", "#09090c");
-        }
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body class="bg-background text-foreground antialiased">
     <div id="root"></div>

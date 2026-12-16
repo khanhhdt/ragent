@@ -5,6 +5,11 @@
   "registrationAllowed": false,
   "bruteForceProtected": true,
   "accessTokenLifespan": 300,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
+  "offlineSessionIdleTimeout": 86400,
   "clients": [
     {
       "clientId": "ragent-web",

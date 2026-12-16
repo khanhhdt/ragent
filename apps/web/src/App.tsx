@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import {
   ArrowRight,
@@ -25,7 +25,14 @@ import {
   Users,
   Workflow,
 } from "lucide-react";
-import { api, auth, initializeAuth } from "@/lib/api";
+import {
+  api,
+  auth,
+  initializeAuth,
+  LOGOUT_BROADCAST_KEY,
+  logoutSession,
+  subscribeSessionExpired,
+} from "@/lib/api";
 import { queryKeys } from "@/lib/query";
 import type { Profile, Tab } from "@/lib/types";
 import { cn, errorMessage, formatRole } from "@/lib/utils";
@@ -247,6 +254,7 @@ function ThemeSwitcher({
 export function App() {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const [profile, setProfile] = useState<Profile | null>(null);
   const [ready, setReady] = useState(false);
@@ -305,6 +313,27 @@ export function App() {
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setReady(true));
   }, []);
+
+  useEffect(() => {
+    const handleExpiry = (reason?: string) => {
+      queryClient.clear();
+      setProfile(null);
+      setProfileDialog({ open: false, tab: "profile" });
+      setError(reason || "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+    };
+    const unsubscribe = subscribeSessionExpired(handleExpiry);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === LOGOUT_BROADCAST_KEY && event.newValue) {
+        if (auth) auth.clearToken();
+        handleExpiry("Bạn đã đăng xuất ở một tab khác. Vui lòng đăng nhập lại.");
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [queryClient]);
 
   const canApprove = Boolean(
     profile?.features.agent && (profile.can_approve ?? profile.role === "manager"),
@@ -511,7 +540,7 @@ export function App() {
                   <p className="rounded-lg bg-muted/60 p-3 text-xs leading-relaxed text-muted-foreground">
                     Tài khoản SSO của bạn chưa được cấp quyền truy cập Ragent hoặc đã bị khóa. Vui lòng liên hệ Quản trị viên / IT nội bộ để được kích hoạt.
                   </p>
-                  <Button variant="outline" size="lg" className="w-full" onClick={() => void auth.logout()}>
+                  <Button variant="outline" size="lg" className="w-full" onClick={() => void logoutSession()}>
                     <LogOut className="h-4 w-4" /> Đăng xuất tài khoản SSO
                   </Button>
                 </div>
@@ -693,7 +722,7 @@ export function App() {
               Đổi mật khẩu & Giao diện
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onSelect={() => void auth.logout()}>
+            <DropdownMenuItem variant="destructive" onSelect={() => void logoutSession()}>
               <LogOut className="h-3.5 w-3.5" />
               Đăng xuất
             </DropdownMenuItem>

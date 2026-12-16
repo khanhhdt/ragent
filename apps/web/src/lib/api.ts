@@ -3,6 +3,35 @@ import type { Answer, QueryFilters, StreamStatus } from "./types";
 
 export let auth: Keycloak;
 
+export const LOGOUT_BROADCAST_KEY = "ragent-logout-at";
+
+type SessionExpiredListener = (reason?: string) => void;
+const sessionExpiredListeners = new Set<SessionExpiredListener>();
+
+export function subscribeSessionExpired(listener: SessionExpiredListener): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+export function notifySessionExpired(reason = "Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.") {
+  for (const listener of sessionExpiredListeners) {
+    listener(reason);
+  }
+}
+
+export async function logoutSession() {
+  try {
+    localStorage.setItem(LOGOUT_BROADCAST_KEY, String(Date.now()));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+  if (auth) {
+    await auth.logout();
+  }
+}
+
 export function parseOidcProviderConfig(
   rawProvider: string,
   fallbackClientId: string,
@@ -37,17 +66,56 @@ export async function initializeAuth() {
     }
   }
   auth = new Keycloak(issuer ? { oidcProvider: issuer, clientId } : { url, realm: "ragent", clientId });
+  auth.onTokenExpired = () => {
+    void auth.updateToken(30).catch(() => {
+      notifySessionExpired();
+    });
+  };
+  auth.onAuthRefreshError = () => {
+    notifySessionExpired();
+  };
+  auth.onAuthLogout = () => {
+    notifySessionExpired("Bạn đã đăng xuất khỏi phiên làm việc.");
+  };
   return auth.init({ onLoad: "check-sso", checkLoginIframe: false, pkceMethod: "S256" });
 }
 
-async function authorizedFetch(path: string, init?: RequestInit) {
-  await auth.updateToken(30);
+async function fetchWithBearer(path: string, init?: RequestInit) {
   const headers = new Headers(init?.headers);
   headers.set("Authorization", `Bearer ${auth.token}`);
   if (init?.body && typeof init.body === "string") {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch(path, { cache: "no-store", ...init, headers });
+  return fetch(path, { cache: "no-store", ...init, headers });
+}
+
+async function authorizedFetch(path: string, init?: RequestInit) {
+  try {
+    await auth.updateToken(30);
+  } catch {
+    notifySessionExpired();
+    throw new Error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+  }
+
+  let response = await fetchWithBearer(path, init);
+
+  // On 401, attempt one forced token refresh before expiring the session
+  if (response.status === 401) {
+    try {
+      const refreshed = await auth.updateToken(-1);
+      if (refreshed) {
+        response = await fetchWithBearer(path, init);
+      }
+    } catch {
+      notifySessionExpired();
+      throw new Error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+    }
+    if (response.status === 401) {
+      notifySessionExpired();
+      throw new Error("Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.");
+    }
+  }
+
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new Error(typeof data.detail === "string" ? data.detail : `Yêu cầu thất bại (${response.status}).`);
