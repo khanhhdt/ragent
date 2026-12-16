@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { History, Search, SquarePen, Trash2 } from "lucide-react";
 import type { ConversationSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -18,6 +19,22 @@ function formatRelativeTime(iso: string): string {
   if (diffDay < 7) return `${diffDay} ngày trước`;
   return date.toLocaleDateString("vi-VN");
 }
+
+type TimeBucket = "Hôm nay" | "Hôm qua" | "7 ngày qua" | "Trước đó";
+
+function bucketForDate(iso: string): TimeBucket {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "Trước đó";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const ts = date.getTime();
+  if (ts >= startOfToday) return "Hôm nay";
+  if (ts >= startOfToday - 86_400_000) return "Hôm qua";
+  if (ts >= startOfToday - 7 * 86_400_000) return "7 ngày qua";
+  return "Trước đó";
+}
+
+const BUCKET_ORDER: TimeBucket[] = ["Hôm nay", "Hôm qua", "7 ngày qua", "Trước đó"];
 
 export function HistoryPanel({
   conversations,
@@ -40,10 +57,23 @@ export function HistoryPanel({
   onSelect: (id: string) => void;
   onRequestDelete: (item: ConversationSummary) => void;
 }) {
-  const q = search.trim().toLowerCase();
-  const filtered = q
-    ? conversations.filter((item) => item.title.toLowerCase().includes(q))
-    : conversations;
+  const grouped = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const filtered = q
+      ? conversations.filter((item) => item.title.toLowerCase().includes(q))
+      : conversations;
+    const map = new Map<TimeBucket, ConversationSummary[]>();
+    for (const item of filtered) {
+      const bucket = bucketForDate(item.updated_at);
+      const list = map.get(bucket) || [];
+      list.push(item);
+      map.set(bucket, list);
+    }
+    return BUCKET_ORDER.filter((b) => map.has(b)).map((bucket) => ({
+      bucket,
+      items: map.get(bucket)!,
+    }));
+  }, [conversations, search]);
 
   return (
     <div className={cn("flex flex-col", !inSheet && "h-full min-h-0")}>
@@ -87,54 +117,58 @@ export function HistoryPanel({
               Các cuộc trò chuyện của bạn sẽ xuất hiện tại đây.
             </p>
           </div>
-        ) : filtered.length === 0 ? (
+        ) : grouped.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-muted-foreground">
             Không tìm thấy hội thoại phù hợp.
           </div>
         ) : (
-          <div className="space-y-0.5">
-            <p className="px-2.5 pb-1 pt-1 text-xs font-medium text-muted-foreground">
-              Gần đây ({filtered.length})
-            </p>
-            {filtered.map((item) => {
-              const active = item.id === activeConversationId;
-              return (
-                <div
-                  key={item.id}
-                  className={cn(
-                    "group flex items-center gap-1 rounded-lg px-2.5 py-2 transition-colors",
-                    active
-                      ? "bg-primary-soft text-primary"
-                      : "text-foreground/90 hover:bg-muted/70",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelect(item.id)}
-                    className="min-w-0 flex-1 cursor-pointer text-left"
-                  >
-                    <p className="truncate text-xs font-medium leading-5">{item.title}</p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {item.message_count} lượt · {formatRelativeTime(item.updated_at)}
-                    </p>
-                  </button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className={cn(
-                      "h-6 w-6 shrink-0 text-muted-foreground transition-opacity hover:bg-danger/10 hover:text-danger",
-                      active
-                        ? "opacity-100"
-                        : "opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100",
-                    )}
-                    aria-label={`Xóa hội thoại ${item.title}`}
-                    onClick={() => onRequestDelete(item)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              );
-            })}
+          <div className="space-y-3">
+            {grouped.map(({ bucket, items }) => (
+              <div key={bucket} className="space-y-0.5">
+                <p className="px-2.5 pb-1 pt-1 text-xs font-medium text-muted-foreground">
+                  {bucket}
+                </p>
+                {items.map((item) => {
+                  const active = item.id === activeConversationId;
+                  return (
+                    <div
+                      key={item.id}
+                      className={cn(
+                        "group flex items-center gap-1 rounded-lg px-2.5 py-2 transition-colors",
+                        active
+                          ? "bg-primary-soft text-primary"
+                          : "text-foreground/90 hover:bg-muted/70",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelect(item.id)}
+                        className="min-w-0 flex-1 cursor-pointer text-left"
+                      >
+                        <p className="truncate text-xs font-medium leading-5">{item.title}</p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {item.message_count} lượt · {formatRelativeTime(item.updated_at)}
+                        </p>
+                      </button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className={cn(
+                          "h-6 w-6 shrink-0 text-muted-foreground transition-opacity hover:bg-danger/10 hover:text-danger",
+                          active
+                            ? "opacity-100"
+                            : "opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100",
+                        )}
+                        aria-label={`Xóa hội thoại ${item.title}`}
+                        onClick={() => onRequestDelete(item)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         )}
       </div>

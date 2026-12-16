@@ -1,4 +1,18 @@
-import { Boxes, Check, Copy, FileText, RotateCcw, ThumbsDown, ThumbsUp, X } from "lucide-react";
+import { useState } from "react";
+import {
+  Boxes,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  FileText,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  ThumbsDown,
+  ThumbsUp,
+  X,
+} from "lucide-react";
 import type { ChatTurn, Citation, FeedbackReason, SourceSelection } from "@/lib/types";
 import { cn, sourceMeta } from "@/lib/utils";
 import { MarkdownContent } from "@/components/markdown";
@@ -34,6 +48,8 @@ export function ChatTurnItem({
   onClearFiltersAndRetry,
   onSelectCitation,
   onCopy,
+  onRegenerate,
+  onEditQuestion,
   onThumbUp,
   onThumbDown,
   onOpenFeedbackEditor,
@@ -56,6 +72,8 @@ export function ChatTurnItem({
   onClearFiltersAndRetry: (question: string) => void;
   onSelectCitation: (citation: Citation) => void;
   onCopy: () => void;
+  onRegenerate: (question: string) => void;
+  onEditQuestion: (question: string) => void;
   onThumbUp: () => void;
   onThumbDown: () => void;
   onOpenFeedbackEditor: () => void;
@@ -64,10 +82,24 @@ export function ChatTurnItem({
   onFeedbackCommentChange: (comment: string) => void;
   onSubmitFeedback: () => void;
 }) {
+  const [showQuotes, setShowQuotes] = useState(false);
+
   return (
     <div className="space-y-5">
       {/* User message bubble */}
-      <div className="flex justify-end">
+      <div className="group/user flex items-start justify-end gap-1.5">
+        <SimpleTooltip label="Chỉnh sửa & hỏi lại">
+          <Button
+            variant="ghost"
+            size="icon"
+            disabled={busy}
+            aria-label="Chỉnh sửa câu hỏi"
+            onClick={() => onEditQuestion(turn.question)}
+            className="mt-1 h-7 w-7 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/user:opacity-100 focus-visible:opacity-100"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </Button>
+        </SimpleTooltip>
         <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-muted px-4 py-2.5 text-sm leading-relaxed text-foreground whitespace-pre-wrap sm:max-w-[78%]">
           {turn.question}
         </div>
@@ -89,7 +121,11 @@ export function ChatTurnItem({
             </div>
           )}
 
-          <MarkdownContent content={turn.response.answer} />
+          <MarkdownContent
+            content={turn.response.answer}
+            citations={turn.response.citations}
+            onSelectCitation={onSelectCitation}
+          />
 
           {turn.response.status === "insufficient_evidence" && activeFilters > 0 && !busy && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/45 px-3.5 py-2.5 text-xs text-muted-foreground">
@@ -107,50 +143,109 @@ export function ChatTurnItem({
             </div>
           )}
 
-          {/* Citations */}
+          {/* Compact horizontal citation chips with optional quote drawer */}
           {turn.response.citations.length > 0 && (
             <div className="space-y-2 pt-1">
-              <span className="text-xs font-medium text-muted-foreground">
-                Nguồn trích dẫn ({turn.response.citations.length}) · bấm để đối chiếu
-              </span>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {turn.response.citations.map((citation, cIndex) => {
-                  const active =
-                    selectedSource?.url === citation.url &&
-                    selectedSource?.quote === citation.quote;
-                  const meta = sourceMeta(citation.page, citation.page_end, citation.headings);
-                  return (
-                    <button
-                      type="button"
-                      key={`${citation.chunk_id}-${cIndex}-${index}`}
-                      onClick={() => onSelectCitation(citation)}
-                      className={cn(
-                        "flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors",
-                        active
-                          ? "border-primary bg-primary-soft/60 shadow-2xs"
-                          : "border-border bg-card/80 hover:border-primary/40 hover:bg-muted/60",
-                      )}
-                    >
-                      <span className="mt-0.5 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-primary-soft px-1 text-xs font-semibold text-primary">
-                        {cIndex + 1}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <strong className="block truncate text-xs font-semibold text-foreground">
-                          {citation.title}
-                        </strong>
-                        {meta && (
-                          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                            {meta}
-                          </span>
-                        )}
-                        <span className="mt-1 line-clamp-2 block text-xs text-muted-foreground">
-                          “{citation.quote}”
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">
+                  Nguồn trích dẫn ({turn.response.citations.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowQuotes((v) => !v)}
+                  className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {showQuotes ? (
+                    <>
+                      Thu gọn <ChevronUp className="h-3.5 w-3.5" />
+                    </>
+                  ) : (
+                    <>
+                      Xem đoạn trích <ChevronDown className="h-3.5 w-3.5" />
+                    </>
+                  )}
+                </button>
               </div>
+
+              {!showQuotes ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {turn.response.citations.map((citation, cIndex) => {
+                    const active =
+                      selectedSource?.url === citation.url &&
+                      selectedSource?.quote === citation.quote;
+                    const pageText = citation.page
+                      ? citation.page_end && citation.page_end !== citation.page
+                        ? `tr.${citation.page}–${citation.page_end}`
+                        : `tr.${citation.page}`
+                      : "";
+                    return (
+                      <SimpleTooltip
+                        key={`${citation.chunk_id}-${cIndex}-${index}`}
+                        label={citation.quote.slice(0, 140) + (citation.quote.length > 140 ? "…" : "")}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectCitation(citation)}
+                          className={cn(
+                            "inline-flex max-w-[260px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors",
+                            active
+                              ? "border-primary bg-primary-soft text-primary shadow-2xs"
+                              : "border-border bg-card text-foreground hover:border-primary/40 hover:bg-muted/60",
+                          )}
+                        >
+                          <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded bg-primary-soft px-1 font-mono text-xs font-semibold text-primary">
+                            {cIndex + 1}
+                          </span>
+                          <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate font-medium">{citation.title}</span>
+                          {pageText && (
+                            <span className="shrink-0 text-muted-foreground">· {pageText}</span>
+                          )}
+                        </button>
+                      </SimpleTooltip>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {turn.response.citations.map((citation, cIndex) => {
+                    const active =
+                      selectedSource?.url === citation.url &&
+                      selectedSource?.quote === citation.quote;
+                    const meta = sourceMeta(citation.page, citation.page_end, citation.headings);
+                    return (
+                      <button
+                        type="button"
+                        key={`${citation.chunk_id}-${cIndex}-${index}`}
+                        onClick={() => onSelectCitation(citation)}
+                        className={cn(
+                          "flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors",
+                          active
+                            ? "border-primary bg-primary-soft/60 shadow-2xs"
+                            : "border-border bg-card/80 hover:border-primary/40 hover:bg-muted/60",
+                        )}
+                      >
+                        <span className="mt-0.5 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-primary-soft px-1 text-xs font-semibold text-primary">
+                          {cIndex + 1}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <strong className="block truncate text-xs font-semibold text-foreground">
+                            {citation.title}
+                          </strong>
+                          {meta && (
+                            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                              {meta}
+                            </span>
+                          )}
+                          <span className="mt-1 line-clamp-2 block text-xs text-muted-foreground">
+                            “{citation.quote}”
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -176,6 +271,20 @@ export function ChatTurnItem({
                       <span>Sao chép</span>
                     </>
                   )}
+                </Button>
+              </SimpleTooltip>
+
+              <SimpleTooltip label="Tạo lại câu trả lời cho câu hỏi này">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  aria-label="Tạo lại câu trả lời"
+                  className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => onRegenerate(turn.question)}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Tạo lại</span>
                 </Button>
               </SimpleTooltip>
 
@@ -228,7 +337,7 @@ export function ChatTurnItem({
                   onClick={() => onSelectCitation(turn.response.citations[0])}
                 >
                   <FileText className="h-3.5 w-3.5" />
-                  Xem nguồn ({turn.response.citations.length})
+                  Đối chiếu nguồn
                 </Button>
               )}
 

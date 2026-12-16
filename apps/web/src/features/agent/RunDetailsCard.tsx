@@ -707,27 +707,61 @@ export function RunDetailsCard({
         )}
 
         {run.audit_events && run.audit_events.length > 0 && (
-          <details className="rounded-lg border border-border bg-muted/20 px-3.5 py-2.5 text-xs">
-            <summary className="flex cursor-pointer items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground">
-              <History className="h-3.5 w-3.5" />
-              Nhật ký xử lý ({run.audit_events.length} sự kiện)
-            </summary>
-            <ol className="mt-2.5 space-y-1.5 border-l border-border pl-3">
-              {run.audit_events.map((event, idx) => (
-                <li key={`${event.action}-${idx}`} className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-foreground">
-                    {auditActionLabels[event.action] || event.action}
-                    {event.actor_name ? (
-                      <span className="text-muted-foreground"> · {event.actor_name}</span>
-                    ) : null}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {new Date(event.created_at).toLocaleString("vi-VN")}
-                  </span>
-                </li>
-              ))}
+          <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                <History className="h-3.5 w-3.5 text-primary" />
+                Tiến trình xử lý
+              </span>
+              <span className="text-muted-foreground">{run.audit_events.length} mốc</span>
+            </div>
+            <ol className="relative space-y-3 pl-5 before:absolute before:bottom-1.5 before:left-[7px] before:top-1.5 before:w-px before:bg-border">
+              {run.audit_events.map((event, idx) => {
+                const isLast = idx === run.audit_events!.length - 1;
+                const action = event.action;
+                const dotColor =
+                  action.includes("approved") ||
+                  action.includes("approve") ||
+                  action.includes("created") ||
+                  action.includes("succeeded")
+                    ? "bg-success"
+                    : action.includes("reject") ||
+                        action.includes("fail") ||
+                        action.includes("invalid") ||
+                        action.includes("insufficient") ||
+                        action.includes("revoked") ||
+                        action.includes("expired") ||
+                        action.includes("denied")
+                      ? "bg-danger"
+                      : action.includes("warning") ||
+                          action.includes("changes") ||
+                          action.includes("reconciliation") ||
+                          action.includes("requested")
+                        ? "bg-warning"
+                        : "bg-primary";
+
+                return (
+                  <li key={`${event.action}-${idx}`} className="relative flex flex-wrap items-baseline justify-between gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`absolute -left-5 top-1 h-2.5 w-2.5 rounded-full ring-4 ring-card ${dotColor} ${isLast ? "scale-110" : "opacity-85"}`}
+                    />
+                    <span className="min-w-0 flex-1 text-foreground">
+                      <span className={isLast ? "font-semibold" : "font-medium"}>
+                        {auditActionLabels[event.action] || event.action}
+                      </span>
+                      {event.actor_name ? (
+                        <span className="text-muted-foreground"> · {event.actor_name}</span>
+                      ) : null}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground">
+                      {new Date(event.created_at).toLocaleString("vi-VN")}
+                    </span>
+                  </li>
+                );
+              })}
             </ol>
-          </details>
+          </div>
         )}
 
         {children && <div className="border-t border-border pt-4">{children}</div>}

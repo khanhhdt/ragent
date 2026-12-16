@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Code2, Download, FlaskConical, Play, RefreshCw, Route, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Code2, Download, FlaskConical, Play, RefreshCw, Route, Star, ThumbsDown, ThumbsUp } from "lucide-react";
 import { api, json } from "@/lib/api";
 import { queryKeys } from "@/lib/query";
 import type { Evaluation, EvaluationDatasetInfo, FeedbackReport } from "@/lib/types";
@@ -12,6 +12,7 @@ import { EmptyState, ErrorAlert, Spinner } from "@/components/ui/empty";
 import { Select } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
+import { SimpleTooltip } from "@/components/ui/tooltip";
 
 const metricLabels: Record<string, string> = {
   recall_at_10: "Recall@10",
@@ -54,6 +55,14 @@ const feedbackReasonLabels: Record<string, string> = {
   bad_citation: "Trích dẫn chưa khớp",
   incomplete: "Trả lời chưa đầy đủ",
   other: "Khác",
+};
+
+const methodLabels: Record<string, string> = {
+  hybrid_rerank: "Hybrid + Rerank",
+  hybrid: "Hybrid (Vector + BM25)",
+  dense: "Vector (Dense)",
+  vector: "Vector",
+  bm25: "Từ khóa (BM25)",
 };
 
 export function EvalPage() {
@@ -155,6 +164,15 @@ export function EvalPage() {
   const allMetricKeys = Array.from(
     new Set(variants.flatMap(([, variant]) => Object.keys(variant.metrics || {}))),
   );
+  const bestByMetric: Record<string, number> = {};
+  for (const key of allMetricKeys) {
+    const scores = variants
+      .map(([, v]) => v.metrics?.[key])
+      .filter((val): val is number => typeof val === "number");
+    if (scores.length > 1) {
+      bestByMetric[key] = Math.max(...scores);
+    }
+  }
   const primaryVariant =
     evaluation?.result?.variants?.hybrid_rerank ||
     evaluation?.result?.variants?.hybrid ||
@@ -287,9 +305,13 @@ export function EvalPage() {
                     {variants.map(([mode, variant]) => (
                       <tr key={mode} className="hover:bg-muted/25">
                         <td className="px-3.5 py-3 font-medium">
-                          <Badge variant={mode.startsWith("hybrid") ? "default" : "secondary"}>
-                            {mode}
-                          </Badge>
+                          <SimpleTooltip label={`Mã phương pháp: ${mode}`}>
+                            <span>
+                              <Badge variant={mode.startsWith("hybrid") ? "default" : "secondary"}>
+                                {methodLabels[mode] || mode}
+                              </Badge>
+                            </span>
+                          </SimpleTooltip>
                         </td>
                         {allMetricKeys.map((key) => {
                           const score = variant.metrics?.[key];
@@ -301,13 +323,43 @@ export function EvalPage() {
                             );
                           }
                           const pct = Math.round(score * 100);
+                          const isBest =
+                            typeof bestByMetric[key] === "number" && score === bestByMetric[key];
+                          const bandBg =
+                            pct >= 85
+                              ? "bg-success/8"
+                              : pct >= 65
+                                ? "bg-info/6"
+                                : "bg-warning/10";
+                          const barFill =
+                            pct >= 85
+                              ? "bg-success"
+                              : pct >= 65
+                                ? "bg-primary"
+                                : "bg-warning";
+
                           return (
-                            <td key={key} className="px-3.5 py-3">
+                            <td key={key} className={cn("px-3.5 py-3", bandBg)}>
                               <div className="flex items-center gap-2">
-                                <span className="w-11 font-mono text-xs font-semibold">{pct}%</span>
-                                <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">
+                                <span
+                                  className={cn(
+                                    "inline-flex w-14 items-center gap-1 font-mono text-xs",
+                                    isBest
+                                      ? "font-bold text-primary"
+                                      : "font-semibold text-foreground",
+                                  )}
+                                >
+                                  {pct}%
+                                  {isBest && (
+                                    <Star
+                                      className="h-3 w-3 shrink-0 fill-primary text-primary"
+                                      aria-label="Tốt nhất cột"
+                                    />
+                                  )}
+                                </span>
+                                <div className="h-1.5 w-16 overflow-hidden rounded-full bg-background/80">
                                   <div
-                                    className="h-full rounded-full bg-primary"
+                                    className={cn("h-full rounded-full transition-[width]", barFill)}
                                     style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
                                   />
                                 </div>

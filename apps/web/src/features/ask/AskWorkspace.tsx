@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router";
 import {
+  ArrowDown,
   ArrowUp,
   Boxes,
   CalendarClock,
+  Check,
   FileCheck2,
   FileText,
   History,
@@ -113,6 +115,57 @@ function getTurnMessageId(turn: ChatTurn): string | null {
   return turn.message_id || turn.response.message_id || null;
 }
 
+const STREAM_STEPS = [
+  { id: "retrieving", label: "Truy xuất" },
+  { id: "generating", label: "Tổng hợp" },
+  { id: "verifying", label: "Đối chiếu nguồn" },
+] as const;
+
+function StreamStepper({
+  stage,
+  hasText,
+}: {
+  stage: StreamStatus["stage"] | undefined;
+  hasText: boolean;
+}) {
+  const activeIdx =
+    stage === "verifying" ? 2 : stage === "generating" || hasText ? 1 : 0;
+
+  return (
+    <div
+      className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs shadow-2xs"
+      aria-label="Tiến trình trả lời"
+    >
+      {STREAM_STEPS.map((step, idx) => {
+        const done = idx < activeIdx;
+        const active = idx === activeIdx;
+        return (
+          <span key={step.id} className="inline-flex items-center gap-1.5">
+            {idx > 0 && <span className="text-muted-foreground/50">→</span>}
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 font-medium transition-colors",
+                done && "text-success",
+                active && "text-primary",
+                !done && !active && "text-muted-foreground",
+              )}
+            >
+              {done ? (
+                <Check className="h-3 w-3" />
+              ) : active ? (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
+              ) : (
+                <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/40" />
+              )}
+              {step.label}
+            </span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
   const { conversationId: routeConversationId } = useParams<{ conversationId?: string }>();
   const navigate = useNavigate();
@@ -131,8 +184,11 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
   const [lastFailedQuery, setLastFailedQuery] = useState<string | null>(null);
 
   const [showFilters, setShowFilters] = useState(false);
-  const [showDesktopHistory, setShowDesktopHistory] = useState(false);
+  const [showDesktopHistory, setShowDesktopHistory] = useState(
+    () => typeof window !== "undefined" && window.innerWidth >= 1536,
+  );
   const [showMobileHistory, setShowMobileHistory] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [historySearch, setHistorySearch] = useState("");
   const [activeConversationId, setActiveConversationId] = useState<string | null>(
     routeConversationId || null,
@@ -664,7 +720,17 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
         </div>
 
         {/* Scrollable chat / search canvas */}
-        <div ref={scrollAreaRef} className="flex-1 overflow-y-auto">
+        <div className="relative min-h-0 flex-1">
+          <div
+            ref={scrollAreaRef}
+            onScroll={() => {
+              const el = scrollAreaRef.current;
+              if (!el) return;
+              const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+              setShowScrollBottom(dist > 180);
+            }}
+            className="h-full overflow-y-auto"
+          >
           {mode === "chat" ? (
             loadingConversation ? (
               <div className="mx-auto flex min-h-full max-w-3xl items-center justify-center gap-2 px-4 py-12 text-sm text-muted-foreground">
@@ -731,6 +797,11 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                     }}
                     onSelectCitation={selectCitation}
                     onCopy={() => void copyTurnAnswer(turn, index)}
+                    onRegenerate={(q) => void runQuery(q)}
+                    onEditQuestion={(q) => {
+                      setQuery(q);
+                      setTimeout(() => textareaRef.current?.focus(), 0);
+                    }}
                     onThumbUp={() => handleThumbUp(index)}
                     onThumbDown={() => handleThumbDown(index)}
                     onOpenFeedbackEditor={() => {
@@ -761,33 +832,21 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                         <Boxes className="h-3.5 w-3.5 animate-pulse" strokeWidth={1.9} />
                       </div>
                       {smoother.streamingText ? (
-                        <div className="min-w-0 flex-1 space-y-2">
+                        <div className="min-w-0 flex-1 space-y-2.5">
                           <MarkdownContent content={smoother.streamingText} />
-                          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                            {streamStatus?.stage === "verifying" ? (
-                              <>
-                                <Spinner className="h-3 w-3 text-primary" />
-                                <span>Đang đối chiếu nguồn trích dẫn…</span>
-                              </>
-                            ) : (
-                              <>
-                                <span
-                                  className="inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-primary/70"
-                                  aria-hidden="true"
-                                />
-                                <span>Đang tạo câu trả lời…</span>
-                              </>
-                            )}
-                          </div>
+                          <StreamStepper stage={streamStatus?.stage} hasText />
                         </div>
                       ) : (
-                        <div className="flex items-center gap-2.5 pt-1 text-sm text-muted-foreground">
-                          <Spinner className="h-4 w-4 text-primary" />
-                          <span>
-                            {streamStatus?.stage === "generating"
-                              ? "Đang tổng hợp câu trả lời từ các đoạn tài liệu liên quan…"
-                              : "Đang lọc dữ liệu & truy xuất thông tin…"}
-                          </span>
+                        <div className="space-y-2 pt-0.5">
+                          <StreamStepper stage={streamStatus?.stage} hasText={false} />
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <Spinner className="h-3.5 w-3.5 text-primary" />
+                            <span>
+                              {streamStatus?.stage === "generating"
+                                ? "Đang tổng hợp câu trả lời từ các đoạn tài liệu liên quan…"
+                                : "Đang lọc dữ liệu & truy xuất thông tin…"}
+                            </span>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -809,6 +868,19 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                 void runQuery(lastQuery, EMPTY_FILTERS);
               }}
             />
+          )}
+          </div>
+
+          {showScrollBottom && mode === "chat" && (turns.length > 0 || pendingQuestion) && (
+            <button
+              type="button"
+              onClick={() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })}
+              aria-label="Cuộn xuống tin nhắn mới nhất"
+              className="absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-pop backdrop-blur-sm transition-colors hover:border-primary/50 hover:text-primary"
+            >
+              <ArrowDown className="h-3.5 w-3.5" />
+              Xuống cuối
+            </button>
           )}
         </div>
 

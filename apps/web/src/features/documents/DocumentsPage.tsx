@@ -14,7 +14,7 @@ import {
 import { api, apiWithHeaders, json, openSource } from "@/lib/api";
 import { queryKeys } from "@/lib/query";
 import type { DocumentRow, DocumentSummary, TenantDirectory } from "@/lib/types";
-import { cn, documentExtensions, errorMessage, splitCsv } from "@/lib/utils";
+import { cn, documentExtensions, errorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
@@ -236,7 +236,7 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
 
   async function applyBulkMetadata(draft: {
     category: string;
-    tags: string;
+    tags: string[];
     effective_date: string;
   }) {
     if (selectedIds.length === 0) return;
@@ -246,7 +246,7 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
     let failed = 0;
     const payload = {
       category: draft.category.trim() || null,
-      tags: splitCsv(draft.tags),
+      tags: draft.tags,
       effective_date: draft.effective_date || null,
     };
     for (const id of selectedIds) {
@@ -294,9 +294,43 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
   }
 
   const hasActiveSearch = Boolean(debouncedSearch || statusFilter !== "all");
+  const showFullUploadCard = summary.total === 0 || uploadQueue.length > 0;
 
   return (
-    <div className="space-y-5">
+    <div
+      className="relative space-y-5"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragging(false);
+        }
+      }}
+      onDrop={handleDrop}
+    >
+      {/* Full-page drag & drop overlay */}
+      {dragging && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm"
+        >
+          <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-card/95 px-10 py-8 text-center shadow-pop">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+              <Upload className="h-6 w-6" />
+            </span>
+            <p className="text-base font-semibold text-foreground">
+              Thả tệp để tải lên thư viện tài liệu
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Hỗ trợ PDF, DOCX, XLSX, PPTX, TXT, MD, HTML (tối đa 20 MB/tệp)
+            </p>
+          </div>
+        </div>
+      )}
       {/* KPI strip (clickable status filters across ALL readable documents) */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <button
@@ -390,23 +424,9 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
         </button>
       </div>
 
-      {/* Drag & drop upload */}
-      <Card
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            setDragging(false);
-          }
-        }}
-        onDrop={handleDrop}
-        className={cn(
-          "transition-colors",
-          dragging && "border-primary bg-primary-soft/50 ring-2 ring-primary/25",
-        )}
-      >
+      {/* Full dropzone card (shown when library is empty or uploading) */}
+      {showFullUploadCard && (
+        <Card className="transition-colors">
         <div className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
@@ -497,7 +517,8 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
               </div>
             );
           })()}
-      </Card>
+        </Card>
+      )}
 
       <ErrorAlert error={error || queryError} />
 
@@ -514,6 +535,8 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
         statusFilter={statusFilter}
         hasActiveSearch={hasActiveSearch}
         selectedIds={selectedIds}
+        showToolbarUpload={!showFullUploadCard}
+        onUploadFiles={(files) => void uploadBatch(files)}
         onSearchChange={setSearchTerm}
         onStatusFilterChange={(val) => {
           setStatusFilter(val);
@@ -556,6 +579,9 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
       <DocumentSheets
         sheetDoc={sheetDoc}
         onClose={() => setSheetDoc(null)}
+        onTabChange={(nextTab) =>
+          setSheetDoc((prev) => (prev ? { ...prev, mode: nextTab } : null))
+        }
         currentMemberId={currentMemberId}
         directory={directoryQuery.data ?? null}
         busy={busy}
