@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useParams } from "react-router";
 import {
   ArrowUp,
-  BookOpen,
   Boxes,
   CalendarClock,
-  Check,
-  Copy,
   FileCheck2,
   FileText,
   History,
@@ -18,12 +17,10 @@ import {
   SlidersHorizontal,
   Square,
   SquarePen,
-  ThumbsDown,
-  ThumbsUp,
-  Trash2,
   X,
 } from "lucide-react";
 import { api, json, streamChat } from "@/lib/api";
+import { queryKeys } from "@/lib/query";
 import type {
   ChatTurn,
   Citation,
@@ -38,17 +35,21 @@ import type {
   SourceSelection,
   StreamStatus,
 } from "@/lib/types";
-import { cn, errorMessage, formatRelevance, relevancePercent, sourceMeta } from "@/lib/utils";
+import { cn, errorMessage, sourceMeta } from "@/lib/utils";
 import { MarkdownContent } from "@/components/markdown";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
-import { EmptyState, ErrorAlert, Spinner } from "@/components/ui/empty";
-import { Input } from "@/components/ui/input";
+import { ErrorAlert, Spinner } from "@/components/ui/empty";
 import { Sheet } from "@/components/ui/sheet";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
+import { SimpleTooltip } from "@/components/ui/tooltip";
+import { ChatTurnItem } from "./ChatTurnItem";
 import { ActiveFilterPills, countActiveFilters, EMPTY_FILTERS, FilterBar, type FilterState } from "./FilterBar";
+import { HistoryPanel } from "./HistoryPanel";
+import { SearchResultsView } from "./SearchResultsView";
 import { SourcePreviewPane } from "./SourcePreviewPane";
+import { useStreamSmoother } from "./useStreamSmoother";
 
 type StarterPrompt = {
   title: string;
@@ -84,17 +85,13 @@ const DEFAULT_STARTER_PROMPTS: StarterPrompt[] = [
   },
 ];
 
-const FEEDBACK_REASONS: { value: FeedbackReason; label: string }[] = [
-  { value: "wrong_answer", label: "Sai thông tin" },
-  { value: "missing_info", label: "Không tìm thấy / Thiếu ý" },
-  { value: "bad_citation", label: "Trích dẫn chưa khớp" },
-  { value: "incomplete", label: "Trả lời chưa đầy đủ" },
-  { value: "other", label: "Khác" },
-];
-
-const FEEDBACK_REASON_LABELS: Record<string, string> = Object.fromEntries(
-  FEEDBACK_REASONS.map((item) => [item.value, item.label]),
-);
+const EMPTY_FACETS: Facets = {
+  categories: [],
+  tags: [],
+  departments: [],
+  source_ids: [],
+  media_types: [],
+};
 
 function toApiFilters(state: FilterState): QueryFilters | undefined {
   const filters: QueryFilters = {};
@@ -112,32 +109,20 @@ function toApiFilters(state: FilterState): QueryFilters | undefined {
   return Object.keys(filters).length ? filters : undefined;
 }
 
-function formatRelativeTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const diffMs = Date.now() - date.getTime();
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 1) return "Vừa xong";
-  if (diffMin < 60) return `${diffMin} phút trước`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} giờ trước`;
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay < 7) return `${diffDay} ngày trước`;
-  return date.toLocaleDateString("vi-VN");
+function getTurnMessageId(turn: ChatTurn): string | null {
+  return turn.message_id || turn.response.message_id || null;
 }
 
-export function AskWorkspace({
-  resetSignal,
-  isActive = true,
-}: {
-  resetSignal?: number;
-  isActive?: boolean;
-}) {
+export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
+  const { conversationId: routeConversationId } = useParams<{ conversationId?: string }>();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+
   const [mode, setMode] = useState<"chat" | "search">("chat");
   const [query, setQuery] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
-  const [streamingText, setStreamingText] = useState("");
   const [streamStatus, setStreamStatus] = useState<StreamStatus | null>(null);
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -149,18 +134,11 @@ export function AskWorkspace({
   const [showDesktopHistory, setShowDesktopHistory] = useState(false);
   const [showMobileHistory, setShowMobileHistory] = useState(false);
   const [historySearch, setHistorySearch] = useState("");
-  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(
+    routeConversationId || null,
+  );
+  const [loadingConversation, setLoadingConversation] = useState(false);
   const [filterState, setFilterState] = useState<FilterState>(EMPTY_FILTERS);
-  const [docs, setDocs] = useState<DocumentRow[]>([]);
-  const [facets, setFacets] = useState<Facets>({
-    categories: [],
-    tags: [],
-    departments: [],
-    source_ids: [],
-    media_types: [],
-  });
   const [selectedSource, setSelectedSource] = useState<SourceSelection | null>(null);
   const [copiedTurnIndex, setCopiedTurnIndex] = useState<number | null>(null);
   const [feedbackEditorIndex, setFeedbackEditorIndex] = useState<number | null>(null);
@@ -168,46 +146,81 @@ export function AskWorkspace({
   const [feedbackComment, setFeedbackComment] = useState("");
   const [feedbackSaving, setFeedbackSaving] = useState(false);
   const [deleteConvTarget, setDeleteConvTarget] = useState<ConversationSummary | null>(null);
-  const toast = useToast();
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const streamTargetRef = useRef("");
-  const displayedLenRef = useRef(0);
-  const rafRef = useRef<number | null>(null);
-  const drainWaiterRef = useRef<(() => void) | null>(null);
+  const skipNextRouteLoadRef = useRef<string | null>(null);
 
-  const loadFilterOptions = useCallback(() => {
-    void Promise.all([
-      api<DocumentRow[]>("/v1/documents?limit=200").then((items) => {
-        const ready = items.filter((item) => item.active_version_id);
-        setDocs(ready);
-        if (items.length < 200) {
-          const validIds = new Set(ready.map((item) => item.id));
-          setFilterState((prev) => {
-            const kept = prev.documentIds.filter((id) => validIds.has(id));
-            return kept.length === prev.documentIds.length ? prev : { ...prev, documentIds: kept };
-          });
-        }
-      }),
-      api<Facets>("/v1/documents/facets").then(setFacets),
-    ]).catch(() => undefined);
-  }, []);
+  const smoother = useStreamSmoother();
 
-  const loadConversations = useCallback(() => {
-    void api<ConversationSummary[]>("/v1/conversations")
-      .then(setConversations)
-      .catch(() => undefined);
-  }, []);
+  const { data: conversations = [], isLoading: loadingConversations } = useQuery({
+    queryKey: queryKeys.conversations,
+    queryFn: () => api<ConversationSummary[]>("/v1/conversations"),
+  });
 
+  const { data: docs = [] } = useQuery({
+    queryKey: ["documents", "filter-options"],
+    queryFn: async () => {
+      const items = await api<DocumentRow[]>("/v1/documents?limit=200");
+      return items.filter((item) => item.active_version_id);
+    },
+  });
+
+  const { data: facets = EMPTY_FACETS } = useQuery({
+    queryKey: queryKeys.documentsFacets,
+    queryFn: () => api<Facets>("/v1/documents/facets"),
+  });
+
+  // Drop stale document IDs from filter state when docs refresh
   useEffect(() => {
-    if (isActive) {
-      loadFilterOptions();
-      loadConversations();
+    if (docs.length === 0 || docs.length >= 200) return;
+    const validIds = new Set(docs.map((item) => item.id));
+    setFilterState((prev) => {
+      const kept = prev.documentIds.filter((id) => validIds.has(id));
+      return kept.length === prev.documentIds.length ? prev : { ...prev, documentIds: kept };
+    });
+  }, [docs]);
+
+  // Load conversation when URL param changes (supports F5 refresh & Back/Forward)
+  useEffect(() => {
+    if (!routeConversationId) {
+      if (activeConversationId && !busy) {
+        setActiveConversationId(null);
+        setTurns([]);
+        setSelectedSource(null);
+        setFeedbackEditorIndex(null);
+      }
+      return;
     }
-  }, [isActive, loadFilterOptions, loadConversations]);
+    if (skipNextRouteLoadRef.current === routeConversationId) {
+      skipNextRouteLoadRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    setLoadingConversation(true);
+    setError("");
+    void api<ChatTurn[]>(`/v1/conversations/${routeConversationId}`)
+      .then((history) => {
+        if (cancelled) return;
+        setMode("chat");
+        setTurns(history);
+        setActiveConversationId(routeConversationId);
+        setSelectedSource(null);
+        setFeedbackEditorIndex(null);
+      })
+      .catch((caught) => {
+        if (cancelled) return;
+        setError(errorMessage(caught));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingConversation(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [routeConversationId]);
 
   useEffect(() => {
     if (resetSignal && resetSignal > 0) {
@@ -221,12 +234,12 @@ export function AskWorkspace({
 
   useEffect(() => {
     const el = scrollAreaRef.current;
-    if (!el || !streamingText) return;
+    if (!el || !smoother.streamingText) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distanceFromBottom < 160) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [streamingText]);
+  }, [smoother.streamingText]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -237,100 +250,49 @@ export function AskWorkspace({
 
   const activeFilters = countActiveFilters(filterState);
 
-  function resetStreamSmoother() {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    streamTargetRef.current = "";
-    displayedLenRef.current = 0;
-    drainWaiterRef.current?.();
-    drainWaiterRef.current = null;
-  }
-
-  function pumpStreamSmoother() {
-    if (rafRef.current !== null) return;
-    const step = () => {
-      const target = streamTargetRef.current;
-      const remaining = target.length - displayedLenRef.current;
-      if (remaining <= 0) {
-        rafRef.current = null;
-        const done = drainWaiterRef.current;
-        drainWaiterRef.current = null;
-        done?.();
-        return;
-      }
-      // Smooth adaptive pacing: gentle 2 chars/frame when steady, speeds up smoothly on bursts
-      const advance = Math.max(2, Math.ceil(remaining * 0.18));
-      displayedLenRef.current = Math.min(target.length, displayedLenRef.current + advance);
-      setStreamingText(target.slice(0, displayedLenRef.current));
-      rafRef.current = requestAnimationFrame(step);
-    };
-    rafRef.current = requestAnimationFrame(step);
-  }
-
-  function waitForStreamDrain(signal: AbortSignal): Promise<void> {
-    if (signal.aborted || displayedLenRef.current >= streamTargetRef.current.length) {
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      const finish = () => {
-        signal.removeEventListener("abort", finish);
-        if (drainWaiterRef.current === finish) {
-          drainWaiterRef.current = null;
-        }
-        resolve();
-      };
-      drainWaiterRef.current = finish;
-      signal.addEventListener("abort", finish, { once: true });
-      pumpStreamSmoother();
-    });
-  }
-
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    };
-  }, []);
+  const starterPrompts = useMemo(() => {
+    if (docs.length === 0) return DEFAULT_STARTER_PROMPTS;
+    return [
+      {
+        title: `Tóm tắt: ${docs[0].title}`,
+        description: "Điểm chính và các quy định quan trọng trong tài liệu gần nhất",
+        query: `Tóm tắt những điểm chính quan trọng trong tài liệu "${docs[0].title}".`,
+        icon: FileText,
+      },
+      ...DEFAULT_STARTER_PROMPTS.slice(1),
+    ];
+  }, [docs]);
 
   function startNewConversation() {
     abortRef.current?.abort();
-    resetStreamSmoother();
+    smoother.reset();
     setTurns([]);
     setActiveConversationId(null);
     setHits(null);
     setPendingQuestion(null);
-    setStreamingText("");
     setStreamStatus(null);
     setSelectedSource(null);
     setFeedbackEditorIndex(null);
     setError("");
     setShowMobileHistory(false);
+    if (routeConversationId) {
+      void navigate("/ask");
+    }
     setTimeout(() => textareaRef.current?.focus(), 0);
   }
 
-  async function openConversation(conversationId: string) {
-    setLoadingHistory(true);
-    setError("");
-    try {
-      const history = await api<ChatTurn[]>(`/v1/conversations/${conversationId}`);
-      setMode("chat");
-      setTurns(history);
-      setActiveConversationId(conversationId);
-      setSelectedSource(null);
-      setFeedbackEditorIndex(null);
-      setShowMobileHistory(false);
-    } catch (caught) {
-      setError(errorMessage(caught));
-    } finally {
-      setLoadingHistory(false);
-    }
+  function openConversation(conversationId: string) {
+    setShowMobileHistory(false);
+    if (routeConversationId === conversationId) return;
+    void navigate(`/ask/${conversationId}`);
   }
 
   async function removeConversation(conversationId: string) {
     try {
       await api(`/v1/conversations/${conversationId}`, { method: "DELETE" });
-      setConversations((prev) => prev.filter((item) => item.id !== conversationId));
+      queryClient.setQueryData<ConversationSummary[]>(queryKeys.conversations, (prev) =>
+        (prev || []).filter((item) => item.id !== conversationId),
+      );
       if (activeConversationId === conversationId) {
         startNewConversation();
       }
@@ -343,10 +305,9 @@ export function AskWorkspace({
 
   function stopStreaming() {
     abortRef.current?.abort();
-    resetStreamSmoother();
+    smoother.reset();
     setBusy(false);
     setPendingQuestion(null);
-    setStreamingText("");
     setStreamStatus(null);
   }
 
@@ -393,9 +354,8 @@ export function AskWorkspace({
     try {
       if (mode === "chat") {
         const conversation_id = activeConversationId || turns.at(-1)?.response.conversation_id;
-        resetStreamSmoother();
+        smoother.reset();
         setPendingQuestion(trimmed);
-        setStreamingText("");
         setStreamStatus({ stage: "retrieving" });
         setQuery("");
         const controller = new AbortController();
@@ -408,14 +368,7 @@ export function AskWorkspace({
             onStatus: setStreamStatus,
             onDelta: (delta) => {
               receivedDelta = true;
-              if (delta.reset) {
-                resetStreamSmoother();
-                streamTargetRef.current = delta.text;
-                setStreamingText("");
-              } else {
-                streamTargetRef.current += delta.text;
-              }
-              pumpStreamSmoother();
+              smoother.pushDelta(delta.text, Boolean(delta.reset));
             },
             onResult: () => undefined,
           },
@@ -423,35 +376,39 @@ export function AskWorkspace({
         );
 
         if (!receivedDelta && answer.answer && !controller.signal.aborted) {
-          streamTargetRef.current = answer.answer;
-          pumpStreamSmoother();
+          smoother.pushDelta(answer.answer, true);
         }
         if (!controller.signal.aborted) {
-          await waitForStreamDrain(controller.signal);
+          await smoother.waitForDrain(controller.signal);
         }
-        if (controller.signal.aborted) {
-          return;
-        }
+        if (controller.signal.aborted) return;
 
-        resetStreamSmoother();
+        smoother.reset();
         setActiveConversationId(answer.conversation_id);
+        if (routeConversationId !== answer.conversation_id) {
+          skipNextRouteLoadRef.current = answer.conversation_id;
+          void navigate(`/ask/${answer.conversation_id}`, { replace: true });
+        }
         setTurns((prev) => [
           ...prev,
-          { message_id: answer.message_id || undefined, question: trimmed, response: answer, feedback: null },
+          {
+            message_id: answer.message_id || undefined,
+            question: trimmed,
+            response: answer,
+            feedback: null,
+          },
         ]);
         setPendingQuestion(null);
-        setStreamingText("");
         setStreamStatus(null);
         if (answer.citations[0] && window.innerWidth >= 1280) {
           selectCitation(answer.citations[0]);
         }
 
-        // Sync persisted history to guarantee ACL-consistent state
         const persisted = await api<ChatTurn[]>(`/v1/conversations/${answer.conversation_id}`);
         if (persisted.length > 0) {
           setTurns(persisted);
         }
-        loadConversations();
+        void queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
       } else {
         const result = await api<Hit[]>("/v1/search", json("POST", { query: trimmed, filters }));
         setHits(result);
@@ -466,10 +423,9 @@ export function AskWorkspace({
       setLastFailedQuery(trimmed);
       setError(errorMessage(caught));
     } finally {
-      resetStreamSmoother();
+      smoother.reset();
       setBusy(false);
       setPendingQuestion(null);
-      setStreamingText("");
       setStreamStatus(null);
       abortRef.current = null;
     }
@@ -487,10 +443,6 @@ export function AskWorkspace({
     }
   }
 
-  function getTurnMessageId(turn: ChatTurn): string | null {
-    return turn.message_id || turn.response.message_id || null;
-  }
-
   async function saveFeedback(
     index: number,
     rating: FeedbackRating,
@@ -506,17 +458,24 @@ export function AskWorkspace({
     }
     setFeedbackSaving(true);
     try {
-      const payload: { rating: FeedbackRating; reason?: FeedbackReason; comment?: string } = { rating };
+      const payload: { rating: FeedbackRating; reason?: FeedbackReason; comment?: string } = {
+        rating,
+      };
       if (rating === "down") {
         if (reason) payload.reason = reason;
         if (comment?.trim()) payload.comment = comment.trim();
       }
-      const saved = await api<MessageFeedback>(`/v1/messages/${messageId}/feedback`, json("PUT", payload));
+      const saved = await api<MessageFeedback>(
+        `/v1/messages/${messageId}/feedback`,
+        json("PUT", payload),
+      );
       setTurns((prev) =>
         prev.map((item, idx) => (idx === index ? { ...item, feedback: saved } : item)),
       );
       if (!silent) {
-        toast.success(rating === "up" ? "Cảm ơn phản hồi tích cực của bạn!" : "Đã lưu góp ý cải thiện.");
+        toast.success(
+          rating === "up" ? "Cảm ơn phản hồi tích cực của bạn!" : "Đã lưu góp ý cải thiện.",
+        );
       }
     } catch (caught) {
       toast.error(errorMessage(caught));
@@ -577,7 +536,9 @@ export function AskWorkspace({
       lines.push("", "Nguồn trích dẫn:");
       turn.response.citations.forEach((citation, cIndex) => {
         const meta = sourceMeta(citation.page, citation.page_end, citation.headings);
-        lines.push(`[${cIndex + 1}] ${citation.title}${meta ? ` (${meta})` : ""} — "${citation.quote}"`);
+        lines.push(
+          `[${cIndex + 1}] ${citation.title}${meta ? ` (${meta})` : ""} — "${citation.quote}"`,
+        );
       });
     }
     try {
@@ -592,104 +553,6 @@ export function AskWorkspace({
     }
   }
 
-  const filteredConversations = (() => {
-    const q = historySearch.trim().toLowerCase();
-    return q
-      ? conversations.filter((item) => item.title.toLowerCase().includes(q))
-      : conversations;
-  })();
-
-  function renderHistoryBody(inSheet = false) {
-    return (
-      <div className={cn("flex flex-col", !inSheet && "h-full min-h-0")}>
-        <div className={cn("space-y-2", inSheet ? "pb-3" : "p-3")}>
-          <Button
-            variant="outline"
-            size="sm"
-            className="w-full justify-start gap-2 bg-card"
-            onClick={startNewConversation}
-          >
-            <SquarePen className="h-3.5 w-3.5" /> Phiên mới
-          </Button>
-          {conversations.length > 0 && (
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
-              <Input
-                value={historySearch}
-                onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder="Tìm hội thoại…"
-                className="h-8 pl-8 text-xs"
-              />
-            </div>
-          )}
-        </div>
-
-        <div className={cn(!inSheet && "flex-1 overflow-y-auto px-2 pb-3")}>
-          {loadingHistory ? (
-            <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-              <Spinner /> Đang tải hội thoại…
-            </div>
-          ) : conversations.length === 0 ? (
-            <div className="px-3 py-8 text-center">
-              <History className="mx-auto h-5 w-5 text-muted-foreground" />
-              <p className="mt-2 text-xs font-medium text-foreground">Chưa có lịch sử</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Các cuộc trò chuyện của bạn sẽ xuất hiện tại đây.
-              </p>
-            </div>
-          ) : filteredConversations.length === 0 ? (
-            <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-              Không tìm thấy hội thoại phù hợp.
-            </div>
-          ) : (
-            <div className="space-y-0.5">
-              <p className="px-2.5 pb-1 pt-1 text-xs font-medium text-muted-foreground">
-                Gần đây ({filteredConversations.length})
-              </p>
-              {filteredConversations.map((item) => {
-                const active = item.id === activeConversationId;
-                return (
-                  <div
-                    key={item.id}
-                    className={cn(
-                      "group flex items-center gap-1 rounded-lg px-2.5 py-2 transition-colors",
-                      active
-                        ? "bg-primary-soft text-primary"
-                        : "text-foreground/90 hover:bg-muted/70",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void openConversation(item.id)}
-                      className="min-w-0 flex-1 cursor-pointer text-left"
-                    >
-                      <p className="truncate text-xs font-medium leading-5">{item.title}</p>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {item.message_count} lượt · {formatRelativeTime(item.updated_at)}
-                      </p>
-                    </button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className={cn(
-                        "h-6 w-6 shrink-0 text-muted-foreground transition-opacity hover:bg-danger/10 hover:text-danger",
-                        active ? "opacity-100" : "opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100",
-                      )}
-                      aria-label={`Xóa hội thoại ${item.title}`}
-                      onClick={() => setDeleteConvTarget(item)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden bg-background">
       {/* Desktop collapsible conversation history sidebar */}
@@ -700,36 +563,44 @@ export function AskWorkspace({
               <History className="h-3.5 w-3.5 text-muted-foreground" />
               Lịch sử hội thoại
             </span>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 text-muted-foreground"
-              aria-label="Thu gọn lịch sử hội thoại"
-              title="Thu gọn lịch sử"
-              onClick={() => setShowDesktopHistory(false)}
-            >
-              <X className="h-3.5 w-3.5" />
-            </Button>
+            <SimpleTooltip label="Thu gọn lịch sử">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-muted-foreground"
+                aria-label="Thu gọn lịch sử hội thoại"
+                onClick={() => setShowDesktopHistory(false)}
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </SimpleTooltip>
           </div>
-          {renderHistoryBody()}
+          <HistoryPanel
+            conversations={conversations}
+            activeConversationId={activeConversationId}
+            search={historySearch}
+            onSearchChange={setHistorySearch}
+            loading={loadingConversations || loadingConversation}
+            onNew={startNewConversation}
+            onSelect={openConversation}
+            onRequestDelete={setDeleteConvTarget}
+          />
         </aside>
       )}
 
       {/* Main chatbot column */}
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-        {/* Slim ChatGPT / Gemini style top toolbar */}
+        {/* Top toolbar */}
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3 backdrop-blur-sm sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
-            {/* Desktop history open button (only shown while history panel is hidden) */}
             {!showDesktopHistory && (
               <Button
                 variant="ghost"
                 size="sm"
                 className="hidden h-8 gap-1.5 px-2.5 text-xs lg:inline-flex"
-                title="Mở lịch sử hội thoại"
                 onClick={() => {
                   setShowDesktopHistory(true);
-                  loadConversations();
+                  void queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
                 }}
               >
                 <PanelLeft className="h-3.5 w-3.5" />
@@ -742,14 +613,13 @@ export function AskWorkspace({
               </Button>
             )}
 
-            {/* Mobile history toggle */}
             <Button
               variant="ghost"
               size="sm"
               className="inline-flex h-8 gap-1.5 px-2.5 text-xs lg:hidden"
               onClick={() => {
                 setShowMobileHistory(true);
-                loadConversations();
+                void queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
               }}
             >
               <History className="h-3.5 w-3.5" />
@@ -766,39 +636,16 @@ export function AskWorkspace({
               aria-hidden="true"
             />
 
-            {/* Mode selector pill */}
-            <div
-              className="inline-flex rounded-lg bg-muted p-0.5"
-              role="group"
-              aria-label="Chế độ tra cứu"
-            >
-              <button
-                type="button"
-                aria-pressed={mode === "chat"}
-                onClick={() => setMode("chat")}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                  mode === "chat"
-                    ? "bg-card text-foreground shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <MessageSquare className="h-3.5 w-3.5" /> Hỏi đáp
-              </button>
-              <button
-                type="button"
-                aria-pressed={mode === "search"}
-                onClick={() => setMode("search")}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                  mode === "search"
-                    ? "bg-card text-foreground shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <Search className="h-3.5 w-3.5" /> Tìm kiếm
-              </button>
-            </div>
+            <Tabs value={mode} onValueChange={(v) => setMode(v as "chat" | "search")}>
+              <TabsList aria-label="Chế độ tra cứu">
+                <TabsTrigger value="chat">
+                  <MessageSquare className="h-3.5 w-3.5" /> Hỏi đáp
+                </TabsTrigger>
+                <TabsTrigger value="search">
+                  <Search className="h-3.5 w-3.5" /> Tìm kiếm
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -819,7 +666,11 @@ export function AskWorkspace({
         {/* Scrollable chat / search canvas */}
         <div ref={scrollAreaRef} className="flex-1 overflow-y-auto">
           {mode === "chat" ? (
-            turns.length === 0 && !pendingQuestion ? (
+            loadingConversation ? (
+              <div className="mx-auto flex min-h-full max-w-3xl items-center justify-center gap-2 px-4 py-12 text-sm text-muted-foreground">
+                <Spinner className="text-primary" /> Đang tải nội dung hội thoại…
+              </div>
+            ) : turns.length === 0 && !pendingQuestion ? (
               <div className="mx-auto flex min-h-full max-w-3xl flex-col items-center justify-center px-4 py-10 text-center">
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-soft text-primary ring-1 ring-primary/15">
                   <Boxes className="h-6 w-6" strokeWidth={1.8} />
@@ -832,18 +683,7 @@ export function AskWorkspace({
                 </p>
 
                 <div className="mt-7 grid w-full max-w-2xl gap-2.5 text-left sm:grid-cols-2">
-                  {(docs.length > 0
-                    ? [
-                        {
-                          title: `Tóm tắt: ${docs[0].title}`,
-                          description: "Điểm chính và các quy định quan trọng trong tài liệu gần nhất",
-                          query: `Tóm tắt những điểm chính quan trọng trong tài liệu "${docs[0].title}".`,
-                          icon: FileText,
-                        },
-                        ...DEFAULT_STARTER_PROMPTS.slice(1),
-                      ]
-                    : DEFAULT_STARTER_PROMPTS
-                  ).map((sample) => {
+                  {starterPrompts.map((sample) => {
                     const Icon = sample.icon;
                     return (
                       <button
@@ -872,267 +712,43 @@ export function AskWorkspace({
             ) : (
               <div className="mx-auto w-full max-w-3xl space-y-8 px-4 py-6 sm:px-6">
                 {turns.map((turn, index) => (
-                  <div key={index} className="space-y-5">
-                    {/* User message bubble */}
-                    <div className="flex justify-end">
-                      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-muted px-4 py-2.5 text-sm leading-relaxed text-foreground whitespace-pre-wrap sm:max-w-[78%]">
-                        {turn.question}
-                      </div>
-                    </div>
-
-                    {/* AI open borderless response */}
-                    <div className="flex items-start gap-3.5">
-                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary ring-1 ring-primary/15">
-                        <Boxes className="h-3.5 w-3.5" strokeWidth={1.9} />
-                      </div>
-                      <div className="min-w-0 flex-1 space-y-3">
-                        {(turn.response.status === "insufficient_evidence" ||
-                          turn.response.status === "chitchat") && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            {turn.response.status === "insufficient_evidence" && (
-                              <Badge variant="warning">Không đủ bằng chứng trong phạm vi</Badge>
-                            )}
-                            {turn.response.status === "chitchat" && (
-                              <Badge variant="secondary">Tự động</Badge>
-                            )}
-                          </div>
-                        )}
-
-                        <MarkdownContent content={turn.response.answer} />
-
-                        {turn.response.status === "insufficient_evidence" && activeFilters > 0 && !busy && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/45 px-3.5 py-2.5 text-xs text-muted-foreground">
-                            <span>
-                              Đang bật {activeFilters} bộ lọc metadata — có thể tài liệu liên quan nằm ngoài phạm vi lọc.
-                            </span>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              className="h-7 text-xs"
-                              onClick={() => {
-                                setFilterState(EMPTY_FILTERS);
-                                void runQuery(turn.question, EMPTY_FILTERS);
-                              }}
-                            >
-                              <RotateCcw className="h-3 w-3" /> Bỏ bộ lọc & hỏi lại
-                            </Button>
-                          </div>
-                        )}
-
-                        {/* Citations */}
-                        {turn.response.citations.length > 0 && (
-                          <div className="space-y-2 pt-1">
-                            <span className="text-xs font-medium text-muted-foreground">
-                              Nguồn trích dẫn ({turn.response.citations.length}) · bấm để đối chiếu
-                            </span>
-                            <div className="grid gap-2 sm:grid-cols-2">
-                              {turn.response.citations.map((citation, cIndex) => {
-                                const active =
-                                  selectedSource?.url === citation.url &&
-                                  selectedSource?.quote === citation.quote;
-                                const meta = sourceMeta(
-                                  citation.page,
-                                  citation.page_end,
-                                  citation.headings,
-                                );
-                                return (
-                                  <button
-                                    type="button"
-                                    key={`${citation.chunk_id}-${cIndex}`}
-                                    onClick={() => selectCitation(citation)}
-                                    className={cn(
-                                      "flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors",
-                                      active
-                                        ? "border-primary bg-primary-soft/60 shadow-2xs"
-                                        : "border-border bg-card/80 hover:border-primary/40 hover:bg-muted/60",
-                                    )}
-                                  >
-                                    <span className="mt-0.5 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-primary-soft px-1 text-xs font-semibold text-primary">
-                                      {cIndex + 1}
-                                    </span>
-                                    <span className="min-w-0 flex-1">
-                                      <strong className="block truncate text-xs font-semibold text-foreground">
-                                        {citation.title}
-                                      </strong>
-                                      {meta && (
-                                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                                          {meta}
-                                        </span>
-                                      )}
-                                      <span className="mt-1 line-clamp-2 block text-xs text-muted-foreground">
-                                        “{citation.quote}”
-                                      </span>
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Subtle action bar */}
-                        <div className="space-y-2 pt-0.5">
-                          <div className="flex flex-wrap items-center gap-1">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="Sao chép câu trả lời và trích dẫn"
-                              aria-label="Sao chép câu trả lời và trích dẫn"
-                              className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-                              onClick={() => void copyTurnAnswer(turn, index)}
-                            >
-                              {copiedTurnIndex === index ? (
-                                <>
-                                  <Check className="h-3.5 w-3.5 text-success" />
-                                  <span className="text-success">Đã chép</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="h-3.5 w-3.5" />
-                                  <span>Sao chép</span>
-                                </>
-                              )}
-                            </Button>
-
-                            {getTurnMessageId(turn) && (
-                              <>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  disabled={feedbackSaving}
-                                  aria-label="Câu trả lời hữu ích"
-                                  aria-pressed={turn.feedback?.rating === "up"}
-                                  title="Hữu ích"
-                                  className={cn(
-                                    "h-7 w-7",
-                                    turn.feedback?.rating === "up"
-                                      ? "bg-success/12 text-success hover:bg-success/20"
-                                      : "text-muted-foreground hover:text-foreground",
-                                  )}
-                                  onClick={() => handleThumbUp(index)}
-                                >
-                                  <ThumbsUp className="h-3.5 w-3.5" />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  disabled={feedbackSaving}
-                                  aria-label="Câu trả lời chưa tốt"
-                                  aria-pressed={turn.feedback?.rating === "down"}
-                                  title="Chưa tốt"
-                                  className={cn(
-                                    "h-7 w-7",
-                                    turn.feedback?.rating === "down"
-                                      ? "bg-warning/15 text-warning hover:bg-warning/25"
-                                      : "text-muted-foreground hover:text-foreground",
-                                  )}
-                                  onClick={() => handleThumbDown(index)}
-                                >
-                                  <ThumbsDown className="h-3.5 w-3.5" />
-                                </Button>
-                              </>
-                            )}
-
-                            {turn.response.citations.length > 0 && !selectedSource && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-                                onClick={() => selectCitation(turn.response.citations[0])}
-                              >
-                                <FileText className="h-3.5 w-3.5" />
-                                Xem nguồn ({turn.response.citations.length})
-                              </Button>
-                            )}
-
-                            {turn.feedback?.rating === "down" &&
-                              feedbackEditorIndex !== index &&
-                              (turn.feedback.reason || turn.feedback.comment) && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setFeedbackReason(turn.feedback?.reason || "");
-                                    setFeedbackComment(turn.feedback?.comment || "");
-                                    setFeedbackEditorIndex(index);
-                                  }}
-                                  className="ml-1 cursor-pointer rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-                                >
-                                  Đã góp ý
-                                  {turn.feedback.reason
-                                    ? ` · ${FEEDBACK_REASON_LABELS[turn.feedback.reason] || turn.feedback.reason}`
-                                    : ""}
-                                </button>
-                              )}
-                          </div>
-
-                          {feedbackEditorIndex === index && (
-                            <div className="space-y-2.5 rounded-xl border border-border bg-muted/35 p-3">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-medium text-foreground">
-                                  Điều gì chưa ổn với câu trả lời này?
-                                </span>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-6 w-6 text-muted-foreground"
-                                  aria-label="Đóng khung góp ý"
-                                  onClick={() => setFeedbackEditorIndex(null)}
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </Button>
-                              </div>
-                              <div className="flex flex-wrap gap-1.5">
-                                {FEEDBACK_REASONS.map((item) => {
-                                  const selected = feedbackReason === item.value;
-                                  return (
-                                    <button
-                                      key={item.value}
-                                      type="button"
-                                      onClick={() => setFeedbackReason(selected ? "" : item.value)}
-                                      className={cn(
-                                        "cursor-pointer rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
-                                        selected
-                                          ? "border-primary bg-primary text-primary-foreground"
-                                          : "border-border bg-card text-foreground/85 hover:border-primary/40",
-                                      )}
-                                    >
-                                      {item.label}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Input
-                                  value={feedbackComment}
-                                  maxLength={500}
-                                  onChange={(e) => setFeedbackComment(e.target.value)}
-                                  placeholder="Góp ý chi tiết hơn (không bắt buộc)…"
-                                  className="h-8 flex-1 text-xs"
-                                />
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  className="h-8 text-xs"
-                                  disabled={feedbackSaving}
-                                  onClick={() => {
-                                    void saveFeedback(index, "down", feedbackReason, feedbackComment).then(() => {
-                                      setFeedbackEditorIndex(null);
-                                    });
-                                  }}
-                                >
-                                  Gửi góp ý
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                  <ChatTurnItem
+                    key={getTurnMessageId(turn) || index}
+                    turn={turn}
+                    index={index}
+                    busy={busy}
+                    activeFilters={activeFilters}
+                    selectedSource={selectedSource}
+                    copied={copiedTurnIndex === index}
+                    hasMessageId={Boolean(getTurnMessageId(turn))}
+                    feedbackSaving={feedbackSaving}
+                    isEditingFeedback={feedbackEditorIndex === index}
+                    feedbackReason={feedbackReason}
+                    feedbackComment={feedbackComment}
+                    onClearFiltersAndRetry={(q) => {
+                      setFilterState(EMPTY_FILTERS);
+                      void runQuery(q, EMPTY_FILTERS);
+                    }}
+                    onSelectCitation={selectCitation}
+                    onCopy={() => void copyTurnAnswer(turn, index)}
+                    onThumbUp={() => handleThumbUp(index)}
+                    onThumbDown={() => handleThumbDown(index)}
+                    onOpenFeedbackEditor={() => {
+                      setFeedbackReason(turn.feedback?.reason || "");
+                      setFeedbackComment(turn.feedback?.comment || "");
+                      setFeedbackEditorIndex(index);
+                    }}
+                    onCloseFeedbackEditor={() => setFeedbackEditorIndex(null)}
+                    onFeedbackReasonChange={setFeedbackReason}
+                    onFeedbackCommentChange={setFeedbackComment}
+                    onSubmitFeedback={() => {
+                      void saveFeedback(index, "down", feedbackReason, feedbackComment).then(() => {
+                        setFeedbackEditorIndex(null);
+                      });
+                    }}
+                  />
                 ))}
 
-                {/* Streaming / pending turn */}
                 {pendingQuestion && (
                   <div className="space-y-5">
                     <div className="flex justify-end">
@@ -1144,9 +760,9 @@ export function AskWorkspace({
                       <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary ring-1 ring-primary/15">
                         <Boxes className="h-3.5 w-3.5 animate-pulse" strokeWidth={1.9} />
                       </div>
-                      {streamingText ? (
+                      {smoother.streamingText ? (
                         <div className="min-w-0 flex-1 space-y-2">
-                          <MarkdownContent content={streamingText} />
+                          <MarkdownContent content={smoother.streamingText} />
                           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                             {streamStatus?.stage === "verifying" ? (
                               <>
@@ -1182,109 +798,32 @@ export function AskWorkspace({
               </div>
             )
           ) : (
-            /* Search mode */
-            <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-6 sm:px-6">
-              {hits === null ? (
-                <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-card text-foreground shadow-xs">
-                    <Search className="h-5 w-5" />
-                  </div>
-                  <h2 className="mt-5 text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-                    Tìm kiếm thông tin trong kho tài liệu
-                  </h2>
-                  <p className="mt-2 max-w-md text-sm text-muted-foreground">
-                    Kết hợp tìm kiếm ngữ nghĩa & từ khóa trong phạm vi quyền đọc và bộ lọc metadata bạn chọn để trả về văn bản gốc.
-                  </p>
-                </div>
-              ) : hits.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center py-10">
-                  <EmptyState
-                    icon={<BookOpen className="h-5 w-5" />}
-                    title="Không có kết quả phù hợp"
-                    description="Thử mở rộng bộ lọc metadata hoặc kiểm tra lại từ khóa tìm kiếm."
-                    action={
-                      activeFilters > 0 && lastQuery ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            setFilterState(EMPTY_FILTERS);
-                            void runQuery(lastQuery, EMPTY_FILTERS);
-                          }}
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" /> Bỏ bộ lọc & tìm lại
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>
-                      Tìm thấy <strong className="text-foreground">{hits.length}</strong> đoạn phù hợp cho “{lastQuery}”
-                    </span>
-                    <span>Bấm vào đoạn kết quả để xem nguồn gốc</span>
-                  </div>
-                  {hits.map((hit, idx) => {
-                    const active =
-                      selectedSource?.title === hit.title && selectedSource?.quote === hit.text;
-                    const meta = sourceMeta(hit.page, hit.page_end, hit.headings);
-                    return (
-                      <button
-                        key={hit.chunk_id}
-                        type="button"
-                        onClick={() => selectHit(hit)}
-                        className={cn(
-                          "block w-full cursor-pointer rounded-xl border bg-card p-4 text-left transition-colors hover:border-primary/40",
-                          active ? "border-primary bg-accent/35 shadow-2xs" : "border-border",
-                        )}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <FileText className="h-4 w-4 shrink-0 text-primary" />
-                            <span className="truncate text-sm font-semibold text-foreground">
-                              #{idx + 1} · {hit.title}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            {meta && <Badge variant="secondary">{meta}</Badge>}
-                            {typeof hit.score === "number" && (
-                              <Badge
-                                variant={
-                                  relevancePercent(hit.score) >= 70
-                                    ? "success"
-                                    : relevancePercent(hit.score) >= 40
-                                      ? "secondary"
-                                      : "outline"
-                                }
-                                title={`Điểm liên quan ${formatRelevance(hit.score)} (logit: ${hit.score.toFixed(2)})`}
-                              >
-                                {formatRelevance(hit.score)}
-                              </Badge>
-                            )}
-                          </div>
-                        </div>
-                        <p className="mt-2.5 line-clamp-4 text-sm leading-relaxed text-muted-foreground whitespace-pre-line">
-                          {hit.text}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            <SearchResultsView
+              hits={hits}
+              lastQuery={lastQuery}
+              activeFilters={activeFilters}
+              selectedSource={selectedSource}
+              onSelectHit={selectHit}
+              onClearFiltersAndRetry={() => {
+                setFilterState(EMPTY_FILTERS);
+                void runQuery(lastQuery, EMPTY_FILTERS);
+              }}
+            />
           )}
         </div>
 
-        {/* Bottom-anchored ChatGPT / Gemini style composer */}
+        {/* Bottom-anchored composer */}
         <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/85 px-3 pb-3 pt-2 sm:px-6">
           <div className="mx-auto w-full max-w-3xl space-y-2">
             {error && (
               <div className="flex flex-wrap items-center gap-2">
                 <ErrorAlert error={error} className="flex-1" />
                 {lastFailedQuery && !busy && (
-                  <Button variant="outline" size="sm" onClick={() => void runQuery(lastFailedQuery)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void runQuery(lastFailedQuery)}
+                  >
                     <RotateCcw className="h-3.5 w-3.5" /> Thử lại
                   </Button>
                 )}
@@ -1301,7 +840,7 @@ export function AskWorkspace({
             )}
 
             {showFilters && (
-              <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-lg">
+              <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-pop">
                 <div className="flex items-center justify-between border-b border-border/70 px-4 py-2.5">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
                     <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1374,7 +913,9 @@ export function AskWorkspace({
                     onClick={() => {
                       const next = !showFilters;
                       setShowFilters(next);
-                      if (next) loadFilterOptions();
+                      if (next) {
+                        void queryClient.invalidateQueries({ queryKey: queryKeys.documentsFacets });
+                      }
                     }}
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -1400,28 +941,34 @@ export function AskWorkspace({
 
                 <div className="flex items-center gap-2">
                   {busy && mode === "chat" ? (
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      size="icon"
-                      className="h-8 w-8 rounded-full"
-                      aria-label="Dừng tạo câu trả lời"
-                      title="Dừng"
-                      onClick={stopStreaming}
-                    >
-                      <Square className="h-3.5 w-3.5 fill-current" />
-                    </Button>
+                    <SimpleTooltip label="Dừng tạo câu trả lời">
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="icon"
+                        className="h-8 w-8 rounded-full"
+                        aria-label="Dừng tạo câu trả lời"
+                        onClick={stopStreaming}
+                      >
+                        <Square className="h-3.5 w-3.5 fill-current" />
+                      </Button>
+                    </SimpleTooltip>
                   ) : (
-                    <Button
-                      type="submit"
-                      size="icon"
-                      className="h-8 w-8 rounded-full"
-                      disabled={busy || !query.trim()}
-                      aria-label={mode === "chat" ? "Gửi câu hỏi" : "Tìm kiếm"}
-                      title={mode === "chat" ? "Gửi (Enter)" : "Tìm kiếm (Enter)"}
-                    >
-                      {busy ? <Spinner className="h-3.5 w-3.5" /> : <ArrowUp className="h-4 w-4" />}
-                    </Button>
+                    <SimpleTooltip label={mode === "chat" ? "Gửi (Enter)" : "Tìm kiếm (Enter)"}>
+                      <Button
+                        type="submit"
+                        size="icon"
+                        className="h-8 w-8 rounded-full"
+                        disabled={busy || !query.trim()}
+                        aria-label={mode === "chat" ? "Gửi câu hỏi" : "Tìm kiếm"}
+                      >
+                        {busy ? (
+                          <Spinner className="h-3.5 w-3.5" />
+                        ) : (
+                          <ArrowUp className="h-4 w-4" />
+                        )}
+                      </Button>
+                    </SimpleTooltip>
                   )}
                 </div>
               </div>
@@ -1472,7 +1019,17 @@ export function AskWorkspace({
           title="Lịch sử hội thoại"
           description="Các cuộc trò chuyện gần đây của bạn (tự động ẩn nội dung đã bị thu hồi quyền)."
         >
-          {renderHistoryBody(true)}
+          <HistoryPanel
+            conversations={conversations}
+            activeConversationId={activeConversationId}
+            search={historySearch}
+            onSearchChange={setHistorySearch}
+            loading={loadingConversations || loadingConversation}
+            inSheet
+            onNew={startNewConversation}
+            onSelect={openConversation}
+            onRequestDelete={setDeleteConvTarget}
+          />
         </Sheet>
       </div>
 

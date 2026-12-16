@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useParams } from "react-router";
 import {
   ArrowRight,
   CalendarDays,
@@ -16,13 +18,24 @@ import {
   Workflow,
 } from "lucide-react";
 import { api, json } from "@/lib/api";
-import type { AttachmentItem, CatalogItem, DocumentRow, Profile, Run, WorkflowOption, WorkflowRouteSuggestion } from "@/lib/types";
+import { queryKeys } from "@/lib/query";
+import type {
+  AttachmentItem,
+  CatalogItem,
+  DocumentRow,
+  Profile,
+  Run,
+  WorkflowOption,
+  WorkflowRouteSuggestion,
+} from "@/lib/types";
 import { cn, errorMessage, formatCurrency, formatWorkflow } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState, ErrorAlert, Spinner } from "@/components/ui/empty";
 import { Textarea } from "@/components/ui/input";
+import { CardListSkeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 import { RunDetailsCard } from "./RunDetailsCard";
 
@@ -78,18 +91,16 @@ const QUICK_PROMPTS: Record<string, string[]> = {
 };
 
 export function AgentPage({ profile }: { profile?: Profile }) {
-  const [workflows, setWorkflows] = useState<WorkflowOption[]>([]);
-  const [catalog, setCatalog] = useState<CatalogItem[]>([]);
-  const [readyDocs, setReadyDocs] = useState<DocumentRow[]>([]);
+  const { runId: routeRunId } = useParams<{ runId?: string }>();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+
   const [selected, setSelected] = useState("");
   const [request, setRequest] = useState("");
   const [routeHint, setRouteHint] = useState<WorkflowRouteSuggestion | null>(null);
   const [routing, setRouting] = useState(false);
-  const [runs, setRuns] = useState<Run[]>([]);
-  const [reconciliationRuns, setReconciliationRuns] = useState<Run[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState<string>("");
   const [statusTab, setStatusTab] = useState<StatusTabId>("all");
-  const [loadingRuns, setLoadingRuns] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
@@ -97,9 +108,59 @@ export function AgentPage({ profile }: { profile?: Profile }) {
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [resubmittingId, setResubmittingId] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const toast = useToast();
 
   const canReconcile = profile?.role === "admin" || profile?.role === "operator";
+
+  const { data: workflows = [] } = useQuery({
+    queryKey: queryKeys.agentWorkflows,
+    queryFn: () => api<WorkflowOption[]>("/v1/agent/workflows"),
+    staleTime: 60_000,
+  });
+
+  useEffect(() => {
+    if (!selected && workflows.length > 0) {
+      setSelected(workflows[0].id);
+    }
+  }, [workflows, selected]);
+
+  const { data: catalog = [] } = useQuery({
+    queryKey: queryKeys.agentCatalog,
+    queryFn: () => api<CatalogItem[]>("/v1/agent/catalog").catch(() => []),
+    staleTime: 60_000,
+  });
+
+  const { data: readyDocs = [] } = useQuery({
+    queryKey: queryKeys.agentReadyDocs,
+    queryFn: async () => {
+      const items = await api<DocumentRow[]>("/v1/documents?status=ready&limit=10").catch(() => []);
+      return items.filter((doc) => doc.can_manage && !doc.source_id);
+    },
+    enabled: Boolean(profile?.features.rag),
+  });
+
+  const runsQuery = useQuery({
+    queryKey: queryKeys.agentRuns,
+    queryFn: () => api<Run[]>("/v1/agent/runs?limit=50"),
+    refetchInterval: (query) => {
+      const items = query.state.data;
+      return items && items.some((r) => ACTIVE_RUN_STATUSES.has(r.status)) ? 2200 : false;
+    },
+  });
+
+  const reconciliationQuery = useQuery({
+    queryKey: queryKeys.agentReconciliation,
+    queryFn: () => api<Run[]>("/v1/agent/runs?scope=reconciliation&limit=50").catch(() => []),
+    enabled: canReconcile,
+    refetchInterval: (query) => {
+      const items = query.state.data;
+      return items && items.length > 0 ? 5000 : false;
+    },
+  });
+
+  const runs = runsQuery.data ?? [];
+  const reconciliationRuns = reconciliationQuery.data ?? [];
+  const loadingRuns = runsQuery.isLoading;
+  const queryError = runsQuery.error ? errorMessage(runsQuery.error) : "";
 
   const statusTabs = useMemo(() => {
     const base: { id: StatusTabId; label: string; count?: number }[] = [...BASE_STATUS_TABS];
@@ -113,57 +174,15 @@ export function AgentPage({ profile }: { profile?: Profile }) {
     return base;
   }, [canReconcile, reconciliationRuns.length]);
 
-  const loadRuns = useCallback(async () => {
-    const items = await api<Run[]>("/v1/agent/runs?limit=50");
-    setRuns(items);
-    if (canReconcile) {
-      const recon = await api<Run[]>("/v1/agent/runs?scope=reconciliation&limit=50").catch(() => []);
-      setReconciliationRuns(recon);
-    }
-    setSelectedRunId((prev) => (prev && items.some((r) => r.id === prev) ? prev : items[0]?.id || ""));
-    setLoadingRuns(false);
-  }, [canReconcile]);
-
-  useEffect(() => {
-    void api<WorkflowOption[]>("/v1/agent/workflows")
-      .then((items) => {
-        setWorkflows(items);
-        setSelected(items[0]?.id || "");
-      })
-      .catch((e) => setError(errorMessage(e)));
-    void api<CatalogItem[]>("/v1/agent/catalog")
-      .then((items) => setCatalog(items))
-      .catch(() => setCatalog([]));
-    if (profile?.features.rag) {
-      void api<DocumentRow[]>("/v1/documents?status=ready&limit=10")
-        .then((items) => setReadyDocs(items.filter((doc) => doc.can_manage && !doc.source_id)))
-        .catch(() => setReadyDocs([]));
-    }
-    void loadRuns().catch((e) => {
-      setError(errorMessage(e));
-      setLoadingRuns(false);
-    });
-  }, [loadRuns, profile?.features.rag]);
-
-  const hasActiveRun = useMemo(
-    () => runs.some((item) => ACTIVE_RUN_STATUSES.has(item.status)),
-    [runs],
-  );
-
-  useEffect(() => {
-    if (!hasActiveRun) return;
-    const poll = () => {
-      if (document.visibilityState === "visible") {
-        void loadRuns().catch(() => undefined);
-      }
-    };
-    const timer = setInterval(poll, 2200);
-    document.addEventListener("visibilitychange", poll);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", poll);
-    };
-  }, [hasActiveRun, loadRuns]);
+  async function invalidateRuns() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.agentRuns }),
+      canReconcile
+        ? queryClient.invalidateQueries({ queryKey: queryKeys.agentReconciliation })
+        : Promise.resolve(),
+      queryClient.invalidateQueries({ queryKey: queryKeys.approvals("pending") }),
+    ]);
+  }
 
   async function handleRefreshRuns() {
     if (refreshing) return;
@@ -171,7 +190,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
     setError("");
     const started = Date.now();
     try {
-      await loadRuns();
+      await invalidateRuns();
       const elapsed = Date.now() - started;
       if (elapsed < 300) {
         await new Promise((resolve) => setTimeout(resolve, 300 - elapsed));
@@ -220,9 +239,9 @@ export function AgentPage({ profile }: { profile?: Profile }) {
       });
       setRequest("");
       setRouteHint(null);
-      setSelectedRunId(result.id);
       if (statusTab === "reconciliation") setStatusTab("all");
-      await loadRuns();
+      void navigate(`/requests/${result.id}`);
+      await invalidateRuns();
       toast.success("Đã gửi yêu cầu nghiệp vụ.");
     } catch (caught) {
       setError(errorMessage(caught));
@@ -236,7 +255,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
     setError("");
     try {
       await api<Run>(`/v1/agent/runs/${runId}/cancel`, { method: "POST" });
-      await loadRuns();
+      await invalidateRuns();
       toast.info("Đã hủy yêu cầu nghiệp vụ.");
     } catch (caught) {
       setError(errorMessage(caught));
@@ -250,7 +269,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
     setError("");
     try {
       const updated = await api<Run>(`/v1/agent/runs/${runId}/reconcile`, { method: "POST" });
-      await loadRuns();
+      await invalidateRuns();
       toast.success(
         updated.status === "succeeded"
           ? "Đối soát thành công: đã tìm thấy biên nhận ở hệ thống đích."
@@ -263,15 +282,22 @@ export function AgentPage({ profile }: { profile?: Profile }) {
     }
   }
 
-  async function handleUploadAttachment(runId: string, file: File, kind: AttachmentItem["kind"]) {
+  async function handleUploadAttachment(
+    runId: string,
+    file: File,
+    kind: AttachmentItem["kind"],
+  ) {
     setUploadingId(runId);
     setError("");
     try {
       const form = new FormData();
       form.append("file", file);
       form.append("kind", kind);
-      await api<AttachmentItem>(`/v1/agent/runs/${runId}/attachments`, { method: "POST", body: form });
-      await loadRuns();
+      await api<AttachmentItem>(`/v1/agent/runs/${runId}/attachments`, {
+        method: "POST",
+        body: form,
+      });
+      await invalidateRuns();
       toast.success(`Đã đính kèm chứng từ "${file.name}".`);
     } catch (caught) {
       setError(errorMessage(caught));
@@ -285,7 +311,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
     setError("");
     try {
       await api<Run>(`/v1/agent/runs/${runId}/resubmit`, json("POST", { request: updatedRequest }));
-      await loadRuns();
+      await invalidateRuns();
       toast.success("Đã gửi duyệt lại yêu cầu.");
     } catch (caught) {
       setError(errorMessage(caught));
@@ -305,18 +331,22 @@ export function AgentPage({ profile }: { profile?: Profile }) {
     }
     if (statusTab === "other") {
       return runs.filter((r) =>
-        ["rejected", "rejected_pending", "denied", "failed", "expired", "cancelled", "needs_reconciliation"].includes(
-          r.status,
-        ),
+        [
+          "rejected",
+          "rejected_pending",
+          "denied",
+          "failed",
+          "expired",
+          "cancelled",
+          "needs_reconciliation",
+        ].includes(r.status),
       );
     }
     return runs.filter((r) => r.status === statusTab);
   }, [runs, reconciliationRuns, statusTab]);
 
   const activeRun =
-    filteredRuns.find((r) => r.id === selectedRunId) ||
-    filteredRuns[0] ||
-    null;
+    filteredRuns.find((r) => r.id === routeRunId) || filteredRuns[0] || null;
 
   return (
     <div className="space-y-5">
@@ -349,14 +379,18 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                     <span
                       className={cn(
                         "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
-                        active ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
+                        active
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-muted text-muted-foreground",
                       )}
                     >
                       <Icon className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <strong className="truncate text-sm font-semibold text-foreground">{wf.title}</strong>
+                        <strong className="truncate text-sm font-semibold text-foreground">
+                          {wf.title}
+                        </strong>
                         {suggested && (
                           <Badge variant="default" className="shrink-0">
                             <Sparkles className="h-3 w-3" /> Gợi ý
@@ -409,11 +443,17 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                   <button
                     key={doc.id}
                     type="button"
-                    onClick={() => setRequest(`Ban hành tài liệu ${doc.title} cho phòng ${profile?.department || "ops"}`)}
+                    onClick={() =>
+                      setRequest(
+                        `Ban hành tài liệu ${doc.title} cho phòng ${profile?.department || "ops"}`,
+                      )
+                    }
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-muted/35 px-2.5 py-1.5 text-xs transition-colors hover:border-primary/40 hover:bg-muted/70"
                   >
                     <FileText className="h-3.5 w-3.5 text-primary" />
-                    <span className="max-w-[220px] truncate font-medium text-foreground">{doc.title}</span>
+                    <span className="max-w-[220px] truncate font-medium text-foreground">
+                      {doc.title}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -422,9 +462,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
 
           {samplePrompts.length > 0 && (
             <div className="space-y-1.5">
-              <span className="text-xs font-medium text-muted-foreground">
-                Mẫu yêu cầu nhanh
-              </span>
+              <span className="text-xs font-medium text-muted-foreground">Mẫu yêu cầu nhanh</span>
               <div className="flex flex-wrap gap-2">
                 {samplePrompts.map((sample) => (
                   <button
@@ -460,12 +498,20 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                 setRouteHint(null);
               }}
               onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !busy && selected && request.trim()) {
+                if (
+                  (e.metaKey || e.ctrlKey) &&
+                  e.key === "Enter" &&
+                  !busy &&
+                  selected &&
+                  request.trim()
+                ) {
                   e.preventDefault();
                   void handleSubmit(e as unknown as FormEvent);
                 }
               }}
-              placeholder={activeWorkflow?.placeholder || "Nhập mô tả chi tiết yêu cầu nghiệp vụ của bạn…"}
+              placeholder={
+                activeWorkflow?.placeholder || "Nhập mô tả chi tiết yêu cầu nghiệp vụ của bạn…"
+              }
               className="min-h-[76px]"
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -502,51 +548,39 @@ export function AgentPage({ profile }: { profile?: Profile }) {
             </div>
           </div>
 
-          <ErrorAlert error={error} />
+          <ErrorAlert error={error || queryError} />
         </form>
       </Card>
 
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {statusTabs.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setStatusTab(item.id)}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
-                  statusTab === item.id
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {item.label}
-                {typeof item.count === "number" && item.count > 0 && (
-                  <span
-                    className={cn(
-                      "rounded-full px-1.5 text-xs font-semibold",
-                      statusTab === item.id
-                        ? "bg-white/20 text-primary-foreground"
-                        : "bg-warning/15 text-warning",
-                    )}
-                  >
-                    {item.count}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-          <Button variant="ghost" size="sm" disabled={refreshing} onClick={() => void handleRefreshRuns()}>
+          <Tabs value={statusTab} onValueChange={(v) => setStatusTab(v as StatusTabId)}>
+            <TabsList aria-label="Lọc trạng thái yêu cầu">
+              {statusTabs.map((item) => (
+                <TabsTrigger key={item.id} value={item.id}>
+                  {item.label}
+                  {typeof item.count === "number" && item.count > 0 && (
+                    <span className="rounded-full bg-warning/15 px-1.5 text-xs font-semibold text-warning">
+                      {item.count}
+                    </span>
+                  )}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => void handleRefreshRuns()}
+          >
             <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
             {refreshing ? "Đang tải…" : "Làm mới"}
           </Button>
         </div>
 
         {loadingRuns ? (
-          <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-            <Spinner /> Đang tải lịch sử yêu cầu…
-          </div>
+          <CardListSkeleton rows={4} />
         ) : filteredRuns.length === 0 ? (
           <EmptyState
             icon={<Workflow className="h-5 w-5" />}
@@ -575,7 +609,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setSelectedRunId(item.id)}
+                    onClick={() => void navigate(`/requests/${item.id}`)}
                     className={cn(
                       "flex w-full cursor-pointer flex-col gap-1.5 p-3.5 text-left transition-colors",
                       isSelected ? "bg-primary-soft/60" : "hover:bg-muted/45",
@@ -588,7 +622,9 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                       </Badge>
                       <StatusBadge value={item.status} />
                     </div>
-                    <p className="line-clamp-2 text-sm font-medium text-foreground">{item.request}</p>
+                    <p className="line-clamp-2 text-sm font-medium text-foreground">
+                      {item.request}
+                    </p>
                     {item.created_at && (
                       <span className="text-xs text-muted-foreground">
                         {new Date(item.created_at).toLocaleString("vi-VN")}
@@ -610,7 +646,9 @@ export function AgentPage({ profile }: { profile?: Profile }) {
                   onReconcile={() => void handleReconcile(activeRun.id)}
                   canUploadAttachment={statusTab !== "reconciliation"}
                   uploadingAttachment={uploadingId === activeRun.id}
-                  onUploadAttachment={(file, kind) => void handleUploadAttachment(activeRun.id, file, kind)}
+                  onUploadAttachment={(file, kind) =>
+                    void handleUploadAttachment(activeRun.id, file, kind)
+                  }
                   canResubmit={statusTab !== "reconciliation"}
                   resubmitting={resubmittingId === activeRun.id}
                   onResubmit={(updatedRequest) => void handleResubmit(activeRun.id, updatedRequest)}

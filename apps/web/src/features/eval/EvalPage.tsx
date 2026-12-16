@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Code2, Download, FlaskConical, Play, RefreshCw, Route, ThumbsDown, ThumbsUp } from "lucide-react";
 import { api, json } from "@/lib/api";
+import { queryKeys } from "@/lib/query";
 import type { Evaluation, EvaluationDatasetInfo, FeedbackReport } from "@/lib/types";
 import { cn, errorMessage } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
@@ -8,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState, ErrorAlert, Spinner } from "@/components/ui/empty";
 import { Select } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 
 const metricLabels: Record<string, string> = {
@@ -54,34 +57,42 @@ const feedbackReasonLabels: Record<string, string> = {
 };
 
 export function EvalPage() {
-  const [datasets, setDatasets] = useState<EvaluationDatasetInfo[]>([]);
+  const queryClient = useQueryClient();
   const [selectedDataset, setSelectedDataset] = useState("golden-bizdocbench-v1");
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showRawJson, setShowRawJson] = useState(false);
-  const [feedbackReport, setFeedbackReport] = useState<FeedbackReport | null>(null);
   const [feedbackFilter, setFeedbackFilter] = useState<"all" | "down" | "up">("all");
-  const [loadingFeedback, setLoadingFeedback] = useState(false);
   const toast = useToast();
 
-  const loadFeedback = useCallback(async (rating: "all" | "down" | "up", announce = false) => {
-    setLoadingFeedback(true);
-    try {
-      const qs = rating === "all" ? "?limit=50" : `?rating=${rating}&limit=50`;
-      const data = await api<FeedbackReport>(`/v1/evaluations/feedback${qs}`);
-      setFeedbackReport(data);
-      if (announce) toast.info("Đã làm mới log phản hồi người dùng.");
-    } catch {
-      // Ignore silently if user lacks feedback view permission
-    } finally {
-      setLoadingFeedback(false);
-    }
-  }, [toast]);
+  const { data: datasets = [] } = useQuery({
+    queryKey: queryKeys.evalDatasets,
+    queryFn: () => api<EvaluationDatasetInfo[]>("/v1/evaluations/datasets"),
+    staleTime: 60_000,
+  });
 
   useEffect(() => {
-    void loadFeedback(feedbackFilter);
-  }, [feedbackFilter, loadFeedback]);
+    if (datasets.length > 0 && !datasets.some((item) => item.id === selectedDataset)) {
+      setSelectedDataset(datasets[0].id);
+    }
+  }, [datasets, selectedDataset]);
+
+  const {
+    data: feedbackReport = null,
+    isFetching: loadingFeedback,
+  } = useQuery({
+    queryKey: queryKeys.evalFeedback(feedbackFilter),
+    queryFn: async () => {
+      const qs = feedbackFilter === "all" ? "?limit=50" : `?rating=${feedbackFilter}&limit=50`;
+      return api<FeedbackReport>(`/v1/evaluations/feedback${qs}`).catch(() => null);
+    },
+  });
+
+  async function refreshFeedback() {
+    await queryClient.invalidateQueries({ queryKey: queryKeys.evalFeedback(feedbackFilter) });
+    toast.info("Đã làm mới log phản hồi người dùng.");
+  }
 
   function exportNegativeCases() {
     const items = (feedbackReport?.items || []).filter((item) => item.rating === "down" && item.readable);
@@ -114,17 +125,6 @@ export function EvalPage() {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
     toast.success(`Đã xuất ${items.length} câu hỏi mẫu sang JSON.`);
   }
-
-  useEffect(() => {
-    void api<EvaluationDatasetInfo[]>("/v1/evaluations/datasets")
-      .then((items) => {
-        setDatasets(items);
-        if (items.length > 0 && !items.some((item) => item.id === selectedDataset)) {
-          setSelectedDataset(items[0].id);
-        }
-      })
-      .catch(() => undefined);
-  }, []);
 
   useEffect(() => {
     if (!evaluation || (evaluation.status !== "queued" && evaluation.status !== "running")) return;
@@ -376,36 +376,23 @@ export function EvalPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg bg-muted p-0.5">
-              {(
-                [
-                  { value: "all", label: "Tất cả", icon: null },
-                  { value: "down", label: "Cần xem lại", icon: ThumbsDown },
-                  { value: "up", label: "Hữu ích", icon: ThumbsUp },
-                ] as const
-              ).map(({ value, label, icon: Icon }) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setFeedbackFilter(value)}
-                  className={cn(
-                    "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                    feedbackFilter === value
-                      ? "bg-card text-foreground shadow-2xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {Icon && <Icon className="h-3 w-3" />}
-                  {label}
-                </button>
-              ))}
-            </div>
+            <Tabs value={feedbackFilter} onValueChange={(v) => setFeedbackFilter(v as "all" | "down" | "up")}>
+              <TabsList aria-label="Lọc phản hồi người dùng">
+                <TabsTrigger value="all">Tất cả</TabsTrigger>
+                <TabsTrigger value="down">
+                  <ThumbsDown className="h-3 w-3" /> Cần xem lại
+                </TabsTrigger>
+                <TabsTrigger value="up">
+                  <ThumbsUp className="h-3 w-3" /> Hữu ích
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
             <Button
               variant="outline"
               size="sm"
               className="h-8 text-xs"
               disabled={loadingFeedback}
-              onClick={() => void loadFeedback(feedbackFilter, true)}
+              onClick={() => void refreshFeedback()}
             >
               <RefreshCw className={cn("h-3.5 w-3.5", loadingFeedback && "animate-spin")} />
               Làm mới

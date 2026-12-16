@@ -1,62 +1,43 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, History, RotateCcw, ShieldCheck, X } from "lucide-react";
 import { api, json } from "@/lib/api";
+import { queryKeys } from "@/lib/query";
 import type { Run } from "@/lib/types";
-import { cn, errorMessage } from "@/lib/utils";
+import { errorMessage } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorAlert, Spinner } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
+import { CardListSkeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 import { RunDetailsCard } from "@/features/agent/RunDetailsCard";
 
 type ApprovalTab = "pending" | "decided";
 
-export function ApprovalsPage({ onCountChange }: { onCountChange?: (count: number) => void }) {
-  const [tab, setTab] = useState<ApprovalTab>("pending");
-  const [runs, setRuns] = useState<Run[]>([]);
-  const [comments, setComments] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [error, setError] = useState("");
+export function ApprovalsPage() {
+  const queryClient = useQueryClient();
   const toast = useToast();
 
-  const load = useCallback(
-    async (targetTab: ApprovalTab = tab) => {
-      const items = await api<Run[]>(`/v1/approvals?status=${targetTab}`);
-      setRuns(items);
-      if (targetTab === "pending") {
-        onCountChange?.(items.length);
-      } else {
-        const pending = await api<Run[]>("/v1/approvals?status=pending").catch(() => null);
-        if (pending) onCountChange?.(pending.length);
-      }
-      setLoading(false);
-    },
-    [tab, onCountChange],
-  );
+  const [tab, setTab] = useState<ApprovalTab>("pending");
+  const [comments, setComments] = useState<Record<string, string>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState("");
 
-  useEffect(() => {
-    setLoading(true);
-    const update = () => {
-      if (document.visibilityState === "visible") {
-        void load(tab).catch((e) => {
-          setError(errorMessage(e));
-          setLoading(false);
-        });
-      }
-    };
-    void load(tab).catch((e) => {
-      setError(errorMessage(e));
-      setLoading(false);
-    });
-    const timer = setInterval(update, 3000);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [tab, load]);
+  const { data: runs = [], isLoading: loading, error: queryErr } = useQuery({
+    queryKey: queryKeys.approvals(tab),
+    queryFn: () => api<Run[]>(`/v1/approvals?status=${tab}`),
+    refetchInterval: tab === "pending" ? 3000 : false,
+  });
+
+  const { data: pendingList = [] } = useQuery({
+    queryKey: queryKeys.approvals("pending"),
+    queryFn: () => api<Run[]>("/v1/approvals?status=pending"),
+    enabled: tab === "decided",
+  });
+
+  const pendingCount = tab === "pending" ? runs.length : pendingList.length;
 
   async function decide(run: Run, decision: "approve" | "reject" | "request_changes") {
     if (!run.approval) return;
@@ -77,7 +58,11 @@ export function ApprovalsPage({ onCountChange }: { onCountChange?: (count: numbe
         delete next[run.id];
         return next;
       });
-      await load(tab);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.approvals("pending") }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.approvals("decided") }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.agentRuns }),
+      ]);
       toast.success(
         decision === "approve"
           ? "Đã phê duyệt yêu cầu."
@@ -95,47 +80,29 @@ export function ApprovalsPage({ onCountChange }: { onCountChange?: (count: numbe
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setTab("pending")}
-            className={cn(
-              "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
-              tab === "pending"
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Chờ phê duyệt
-            {tab === "pending" && (
-              <Badge variant={runs.length > 0 ? "warning" : "secondary"} className="ml-0.5">
-                {runs.length}
-              </Badge>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("decided")}
-            className={cn(
-              "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
-              tab === "decided"
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <History className="h-3.5 w-3.5" />
-            Lịch sử đã xử lý
-          </button>
-        </div>
+        <Tabs value={tab} onValueChange={(v) => setTab(v as ApprovalTab)}>
+          <TabsList aria-label="Danh sách phê duyệt">
+            <TabsTrigger value="pending">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Chờ phê duyệt
+              {pendingCount > 0 && (
+                <Badge variant="warning" className="ml-0.5">
+                  {pendingCount}
+                </Badge>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="decided">
+              <History className="h-3.5 w-3.5" />
+              Lịch sử đã xử lý
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
-      <ErrorAlert error={error} />
+      <ErrorAlert error={error || (queryErr ? errorMessage(queryErr) : "")} />
 
       {loading ? (
-        <div className="flex items-center justify-center gap-2 py-14 text-sm text-muted-foreground">
-          <Spinner /> Đang tải danh sách phê duyệt…
-        </div>
+        <CardListSkeleton rows={3} />
       ) : runs.length === 0 ? (
         <EmptyState
           icon={tab === "pending" ? <ShieldCheck className="h-5 w-5" /> : <History className="h-5 w-5" />}
@@ -179,10 +146,7 @@ export function ApprovalsPage({ onCountChange }: { onCountChange?: (count: numbe
                     >
                       <X className="h-4 w-4" /> Từ chối
                     </Button>
-                    <Button
-                      disabled={busyId === run.id}
-                      onClick={() => void decide(run, "approve")}
-                    >
+                    <Button disabled={busyId === run.id} onClick={() => void decide(run, "approve")}>
                       {busyId === run.id ? <Spinner /> : <Check className="h-4 w-4" />}
                       Duyệt yêu cầu
                     </Button>

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import {
   ArrowRight,
   BookOpen,
@@ -18,9 +20,9 @@ import {
   ShieldCheck,
   Sun,
   Workflow,
-  X,
 } from "lucide-react";
 import { api, auth, initializeAuth } from "@/lib/api";
+import { queryKeys } from "@/lib/query";
 import type { Profile, Tab } from "@/lib/types";
 import { cn, errorMessage, formatRole, getInitials } from "@/lib/utils";
 import { CommandMenu, type CommandItem, type ThemeMode } from "@/components/command-menu";
@@ -28,16 +30,31 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ErrorAlert, Spinner } from "@/components/ui/empty";
-import { AgentPage } from "@/features/agent/AgentPage";
-import { ApprovalsPage } from "@/features/approvals/ApprovalsPage";
-import { AskWorkspace } from "@/features/ask/AskWorkspace";
-import { DocumentsPage } from "@/features/documents/DocumentsPage";
-import { EvalPage } from "@/features/eval/EvalPage";
+import { Sheet } from "@/components/ui/sheet";
+import { PageSkeleton } from "@/components/ui/skeleton";
+import { SimpleTooltip } from "@/components/ui/tooltip";
+
+const AskWorkspace = lazy(() =>
+  import("@/features/ask/AskWorkspace").then((m) => ({ default: m.AskWorkspace })),
+);
+const DocumentsPage = lazy(() =>
+  import("@/features/documents/DocumentsPage").then((m) => ({ default: m.DocumentsPage })),
+);
+const AgentPage = lazy(() =>
+  import("@/features/agent/AgentPage").then((m) => ({ default: m.AgentPage })),
+);
+const ApprovalsPage = lazy(() =>
+  import("@/features/approvals/ApprovalsPage").then((m) => ({ default: m.ApprovalsPage })),
+);
+const EvalPage = lazy(() =>
+  import("@/features/eval/EvalPage").then((m) => ({ default: m.EvalPage })),
+);
 
 type NavGroup = "Tri thức" | "Quy trình" | "Quản trị";
 
 interface NavItem {
   id: Tab;
+  path: string;
   label: string;
   description: string;
   group: NavGroup;
@@ -47,6 +64,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   {
     id: "ask",
+    path: "/ask",
     label: "Hỏi đáp & Tìm kiếm",
     description: "Tra cứu tài liệu có trích dẫn trong phạm vi quyền truy cập.",
     group: "Tri thức",
@@ -54,6 +72,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     id: "docs",
+    path: "/docs",
     label: "Thư viện tài liệu",
     description: "Tải lên, quản lý phiên bản, metadata nghiệp vụ và phân quyền đọc.",
     group: "Tri thức",
@@ -61,6 +80,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     id: "agent",
+    path: "/requests",
     label: "Yêu cầu nghiệp vụ",
     description: "Khởi tạo quy trình tự động có kiểm soát và theo dõi phê duyệt.",
     group: "Quy trình",
@@ -68,6 +88,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     id: "approval",
+    path: "/approvals",
     label: "Phê duyệt",
     description: "Xem xét và quyết định các đề xuất từ phòng ban của bạn.",
     group: "Quy trình",
@@ -75,6 +96,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     id: "eval",
+    path: "/eval",
     label: "Đánh giá",
     description: "Đo lường chất lượng truy xuất hybrid và trích dẫn trên tập chuẩn.",
     group: "Quản trị",
@@ -157,22 +179,22 @@ function ThemeSwitcher({
         ).map(({ id, label, icon: Icon }) => {
           const active = mode === id;
           return (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={active}
-              aria-label={`Giao diện ${label}`}
-              title={`Giao diện ${label}`}
-              onClick={() => onChange(id)}
-              className={cn(
-                "inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors",
-                active
-                  ? "bg-card text-primary shadow-2xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" />
-            </button>
+            <SimpleTooltip key={id} label={`Giao diện ${label}`}>
+              <button
+                type="button"
+                aria-pressed={active}
+                aria-label={`Giao diện ${label}`}
+                onClick={() => onChange(id)}
+                className={cn(
+                  "inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors",
+                  active
+                    ? "bg-card text-primary shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" />
+              </button>
+            </SimpleTooltip>
           );
         })}
       </div>
@@ -197,10 +219,12 @@ function ThemeSwitcher({
 }
 
 export function App() {
+  const location = useLocation();
+  const navigate = useNavigate();
+
   const [profile, setProfile] = useState<Profile | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<Tab>("ask");
   const [collapsed, setCollapsed] = useState(() => {
     if (typeof window === "undefined") return false;
     return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
@@ -208,11 +232,12 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [askResetSignal, setAskResetSignal] = useState(0);
-  const [pendingApprovals, setPendingApprovals] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(readInitialTheme);
 
   const isMac = useMemo(
-    () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent),
+    () =>
+      typeof navigator !== "undefined" &&
+      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent),
     [],
   );
 
@@ -244,7 +269,6 @@ export function App() {
       .then(async (authenticated) => {
         if (authenticated) {
           const account = await api<Profile>("/v1/me");
-          if (!account.features.rag) setTab("agent");
           setProfile(account);
         }
       })
@@ -252,25 +276,17 @@ export function App() {
       .finally(() => setReady(true));
   }, []);
 
-  const canApprove = Boolean(profile?.features.agent && (profile.can_approve ?? profile.role === "manager"));
+  const canApprove = Boolean(
+    profile?.features.agent && (profile.can_approve ?? profile.role === "manager"),
+  );
 
-  useEffect(() => {
-    if (!canApprove) return;
-    const refresh = () => {
-      if (document.visibilityState === "visible") {
-        void api<unknown[]>("/v1/approvals")
-          .then((items) => setPendingApprovals(items.length))
-          .catch(() => undefined);
-      }
-    };
-    refresh();
-    const timer = setInterval(refresh, 10_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [canApprove]);
+  const { data: pendingApprovalsList = [] } = useQuery({
+    queryKey: queryKeys.approvals("pending"),
+    queryFn: () => api<unknown[]>("/v1/approvals?status=pending"),
+    enabled: canApprove,
+    refetchInterval: 10_000,
+  });
+  const pendingApprovals = pendingApprovalsList.length;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -287,7 +303,9 @@ export function App() {
     if (!profile) return [];
     return NAV_ITEMS.filter(
       (item) =>
-        (item.id === "agent" || item.id === "approval" ? profile.features.agent : profile.features.rag) &&
+        (item.id === "agent" || item.id === "approval"
+          ? profile.features.agent
+          : profile.features.rag) &&
         (item.id !== "approval" || canApprove) &&
         (item.id !== "eval" || profile.role === "operator"),
     );
@@ -306,7 +324,15 @@ export function App() {
     return groups;
   }, [visibleNav]);
 
-  const currentNav = visibleNav.find((item) => item.id === tab) || visibleNav[0];
+  const currentNav = useMemo(() => {
+    const matched = visibleNav.find(
+      (item) => location.pathname === item.path || location.pathname.startsWith(`${item.path}/`),
+    );
+    return matched || visibleNav[0];
+  }, [visibleNav, location.pathname]);
+
+  const isAskRoute = currentNav?.id === "ask";
+  const defaultPath = profile?.features.rag ? "/ask" : "/requests";
 
   useEffect(() => {
     if (!profile) {
@@ -326,8 +352,8 @@ export function App() {
         label: item.label,
         group: "Điều hướng",
         icon: <Icon className="h-4 w-4" />,
-        active: item.id === tab,
-        onSelect: () => setTab(item.id),
+        active: currentNav?.id === item.id,
+        onSelect: () => void navigate(item.path),
       };
     });
     if (profile?.features.rag) {
@@ -337,13 +363,13 @@ export function App() {
         group: "Thao tác nhanh",
         icon: <Plus className="h-4 w-4" />,
         onSelect: () => {
-          setTab("ask");
+          void navigate("/ask");
           setAskResetSignal((n) => n + 1);
         },
       });
     }
     return navCommands;
-  }, [visibleNav, profile, tab]);
+  }, [visibleNav, profile, currentNav, navigate]);
 
   if (!profile) {
     return (
@@ -383,7 +409,9 @@ export function App() {
                   <FileSearch className="h-4 w-4" />
                 </span>
                 <div>
-                  <strong className="block font-semibold text-white">Trả lời kèm trích dẫn từng trang</strong>
+                  <strong className="block font-semibold text-white">
+                    Trả lời kèm trích dẫn từng trang
+                  </strong>
                   <span className="text-xs text-white/75">
                     Đối chiếu trực tiếp đoạn văn bản gốc từ PDF, DOCX, bảng biểu trong kho nội bộ.
                   </span>
@@ -394,7 +422,9 @@ export function App() {
                   <Lock className="h-4 w-4" />
                 </span>
                 <div>
-                  <strong className="block font-semibold text-white">Phân quyền nghiêm ngặt theo ACL</strong>
+                  <strong className="block font-semibold text-white">
+                    Phân quyền nghiêm ngặt theo ACL
+                  </strong>
                   <span className="text-xs text-white/75">
                     Chỉ tìm kiếm và hiển thị dữ liệu thuộc phạm vi phòng ban và tài khoản được cấp quyền.
                   </span>
@@ -405,7 +435,9 @@ export function App() {
                   <ShieldCheck className="h-4 w-4" />
                 </span>
                 <div>
-                  <strong className="block font-semibold text-white">Quy trình nghiệp vụ có phê duyệt</strong>
+                  <strong className="block font-semibold text-white">
+                    Quy trình nghiệp vụ có phê duyệt
+                  </strong>
                   <span className="text-xs text-white/75">
                     Khởi tạo yêu cầu mua sắm, hoàn ứng, nghỉ phép, cấp quyền với nhật ký kiểm toán đầy đủ.
                   </span>
@@ -439,7 +471,10 @@ export function App() {
                   Đăng nhập qua SSO <ArrowRight className="h-4 w-4" />
                 </Button>
               ) : !ready ? (
-                <div role="status" className="flex items-center justify-center gap-2 py-2.5 text-sm text-muted-foreground">
+                <div
+                  role="status"
+                  className="flex items-center justify-center gap-2 py-2.5 text-sm text-muted-foreground"
+                >
                   <Spinner className="text-primary" /> Đang kết nối phiên đăng nhập…
                 </div>
               ) : null}
@@ -454,28 +489,25 @@ export function App() {
   const initials = getInitials(username);
   const roleDisplay = formatRole(profile.role);
 
-  const sidebarContent = (isMobile = false) => (
+  const renderNavList = (isMobile = false) => (
     <div className="flex h-full flex-col">
-      <div
-        className={cn(
-          "flex h-14 items-center gap-2.5 border-b border-sidebar-border px-3.5",
-          collapsed && !isMobile && "justify-center px-2",
-        )}
-      >
-        <BrandMark size="sm" />
-        {(!collapsed || isMobile) && (
-          <div className="min-w-0 flex-1">
-            <strong className="block truncate text-sm font-bold tracking-tight text-foreground">
-              Ragent
-            </strong>
-          </div>
-        )}
-        {isMobile && (
-          <Button variant="ghost" size="icon" onClick={() => setMobileMenuOpen(false)} aria-label="Đóng menu">
-            <X className="h-4 w-4" />
-          </Button>
-        )}
-      </div>
+      {!isMobile && (
+        <div
+          className={cn(
+            "flex h-14 items-center gap-2.5 border-b border-sidebar-border px-3.5",
+            collapsed && "justify-center px-2",
+          )}
+        >
+          <BrandMark size="sm" />
+          {!collapsed && (
+            <div className="min-w-0 flex-1">
+              <strong className="block truncate text-sm font-bold tracking-tight text-foreground">
+                Ragent
+              </strong>
+            </div>
+          )}
+        </div>
+      )}
 
       <nav className="flex-1 space-y-4 overflow-y-auto p-2.5" aria-label="Điều hướng chính">
         {navGroups.map((group, groupIdx) => (
@@ -488,17 +520,15 @@ export function App() {
               <div className="mx-2 my-2 border-t border-sidebar-border" aria-hidden="true" />
             ) : null}
 
-            {group.items.map(({ id, label, icon: Icon }) => {
-              const active = id === tab;
+            {group.items.map(({ id, path, label, icon: Icon }) => {
+              const active = currentNav?.id === id;
               const badgeCount = id === "approval" ? pendingApprovals : 0;
-              return (
+              const navButton = (
                 <button
-                  key={id}
                   type="button"
-                  title={collapsed && !isMobile ? label : undefined}
                   aria-current={active ? "page" : undefined}
                   onClick={() => {
-                    setTab(id);
+                    void navigate(path);
                     setMobileMenuOpen(false);
                   }}
                   className={cn(
@@ -518,13 +548,26 @@ export function App() {
                       />
                     )}
                   </span>
-                  {(!collapsed || isMobile) && <span className="flex-1 truncate text-left">{label}</span>}
+                  {(!collapsed || isMobile) && (
+                    <span className="flex-1 truncate text-left">{label}</span>
+                  )}
                   {(!collapsed || isMobile) && badgeCount > 0 && (
                     <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-warning/15 px-1.5 text-xs font-semibold text-warning">
                       {badgeCount > 99 ? "99+" : badgeCount}
                     </span>
                   )}
                 </button>
+              );
+
+              return (
+                <SimpleTooltip
+                  key={id}
+                  label={badgeCount > 0 ? `${label} (${badgeCount} chờ duyệt)` : label}
+                  side="right"
+                  disabled={!collapsed || isMobile}
+                >
+                  {navButton}
+                </SimpleTooltip>
               );
             })}
           </div>
@@ -538,30 +581,36 @@ export function App() {
             collapsed && !isMobile && "flex-col justify-center gap-2",
           )}
         >
-          <span
-            title={collapsed && !isMobile ? `${username} · ${profile.department} · ${roleDisplay}` : undefined}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary ring-1 ring-primary/15"
+          <SimpleTooltip
+            label={`${username} · ${profile.department} · ${roleDisplay}`}
+            side="right"
+            disabled={!collapsed || isMobile}
           >
-            {initials}
-          </span>
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary ring-1 ring-primary/15">
+              {initials}
+            </span>
+          </SimpleTooltip>
           {(!collapsed || isMobile) && (
             <div className="min-w-0 flex-1">
-              <strong className="block truncate text-xs font-semibold text-foreground">{username}</strong>
+              <strong className="block truncate text-xs font-semibold text-foreground">
+                {username}
+              </strong>
               <span className="block truncate text-xs text-muted-foreground">
                 {profile.department} · {roleDisplay}
               </span>
             </div>
           )}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
-            title="Đăng xuất"
-            aria-label="Đăng xuất"
-            onClick={() => void auth.logout()}
-          >
-            <LogOut className="h-4 w-4" />
-          </Button>
+          <SimpleTooltip label="Đăng xuất" side={collapsed && !isMobile ? "right" : "top"}>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label="Đăng xuất"
+              onClick={() => void auth.logout()}
+            >
+              <LogOut className="h-4 w-4" />
+            </Button>
+          </SimpleTooltip>
         </div>
       </div>
     </div>
@@ -576,18 +625,22 @@ export function App() {
           collapsed ? "w-[68px]" : "w-60",
         )}
       >
-        {sidebarContent(false)}
+        {renderNavList(false)}
       </aside>
 
-      {/* Mobile drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="fixed inset-0 bg-black/45 backdrop-blur-[1px]" onClick={() => setMobileMenuOpen(false)} />
-          <aside className="relative z-10 h-full w-64 border-r border-sidebar-border bg-sidebar shadow-pop">
-            {sidebarContent(true)}
-          </aside>
-        </div>
-      )}
+      {/* Mobile drawer (Radix Sheet) */}
+      <div className="lg:hidden">
+        <Sheet
+          open={mobileMenuOpen}
+          onClose={() => setMobileMenuOpen(false)}
+          title="Ragent"
+          description="Điều hướng không gian làm việc"
+          side="left"
+          className="max-w-[270px] bg-sidebar"
+        >
+          <div className="-m-5 h-full">{renderNavList(true)}</div>
+        </Sheet>
+      </div>
 
       {/* Main workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -602,16 +655,21 @@ export function App() {
             >
               <Menu className="h-4 w-4" />
             </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="hidden h-8 w-8 lg:inline-flex"
-              onClick={toggleSidebar}
-              aria-label={collapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên"}
-              title={collapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên"}
-            >
-              {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-            </Button>
+            <SimpleTooltip label={collapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên"}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="hidden h-8 w-8 lg:inline-flex"
+                onClick={toggleSidebar}
+                aria-label={collapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên"}
+              >
+                {collapsed ? (
+                  <PanelLeftOpen className="h-4 w-4" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4" />
+                )}
+              </Button>
+            </SimpleTooltip>
             <div className="min-w-0">
               <h1 className="truncate text-sm font-semibold sm:text-base">{currentNav?.label}</h1>
             </div>
@@ -643,7 +701,6 @@ export function App() {
               className="h-8 w-8 md:hidden"
               onClick={() => setCmdOpen(true)}
               aria-label="Mở bảng lệnh nhanh"
-              title="Bảng lệnh nhanh"
             >
               <Search className="h-4 w-4" />
             </Button>
@@ -653,30 +710,55 @@ export function App() {
 
         <main
           className={cn(
-            tab === "ask"
+            isAskRoute
               ? "flex h-[calc(100vh-3.5rem)] w-full flex-col overflow-hidden"
               : "mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6 lg:px-8",
           )}
         >
-          {tab !== "ask" && currentNav && (
+          {!isAskRoute && currentNav && (
             <div className="mb-6 space-y-1">
-              <h2 className="text-xl font-semibold tracking-tight text-foreground">{currentNav.label}</h2>
+              <h2 className="text-xl font-semibold tracking-tight text-foreground">
+                {currentNav.label}
+              </h2>
               <p className="text-sm text-muted-foreground">{currentNav.description}</p>
             </div>
           )}
-          {profile.features.rag && (
-            <div hidden={tab !== "ask"} className="h-full min-h-0">
-              <AskWorkspace resetSignal={askResetSignal} isActive={tab === "ask"} />
-            </div>
-          )}
-          {tab === "docs" && <DocumentsPage currentMemberId={profile.id} />}
-          {profile.features.agent && (
-            <div hidden={tab !== "agent"}>
-              <AgentPage profile={profile} />
-            </div>
-          )}
-          {tab === "approval" && <ApprovalsPage onCountChange={setPendingApprovals} />}
-          {tab === "eval" && <EvalPage />}
+
+          <Suspense
+            fallback={
+              isAskRoute ? (
+                <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
+                  <Spinner className="text-primary" /> Đang tải không gian hỏi đáp…
+                </div>
+              ) : (
+                <PageSkeleton />
+              )
+            }
+          >
+            <Routes>
+              {profile.features.rag && (
+                <>
+                  <Route path="/ask" element={<AskWorkspace resetSignal={askResetSignal} />} />
+                  <Route
+                    path="/ask/:conversationId"
+                    element={<AskWorkspace resetSignal={askResetSignal} />}
+                  />
+                  <Route path="/docs" element={<DocumentsPage currentMemberId={profile.id} />} />
+                </>
+              )}
+              {profile.features.agent && (
+                <>
+                  <Route path="/requests" element={<AgentPage profile={profile} />} />
+                  <Route path="/requests/:runId" element={<AgentPage profile={profile} />} />
+                  {canApprove && <Route path="/approvals" element={<ApprovalsPage />} />}
+                </>
+              )}
+              {profile.features.rag && profile.role === "operator" && (
+                <Route path="/eval" element={<EvalPage />} />
+              )}
+              <Route path="*" element={<Navigate to={defaultPath} replace />} />
+            </Routes>
+          </Suspense>
         </main>
       </div>
 
