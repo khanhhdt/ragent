@@ -36,6 +36,7 @@ def enqueue_notification(
         "run_id": run.id,
         "workflow_id": run.workflow_id,
         "status": run.status,
+        **({"recipient_role": recipient_role} if recipient_role else {}),
         **payload,
     }) or {}
     row = NotificationOutbox(
@@ -93,6 +94,8 @@ def dispatch_notifications(services, *, limit: int = 50, http_client: httpx.Clie
                         "X-Ragent-Event": row.event_type,
                         "X-Ragent-Delivery": row.id,
                     }
+                    if row.recipient_role:
+                        headers["X-Ragent-Recipient-Role"] = row.recipient_role
                     if webhook_secret:
                         headers["X-Ragent-Signature"] = sign_webhook_payload(webhook_secret, body)
                     try:

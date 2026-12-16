@@ -37,6 +37,17 @@ x-app: &app
     RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-db}
     AGENT_AUTO_APPROVE_MAX_CENTS: ${AGENT_AUTO_APPROVE_MAX_CENTS:-0}
     AGENT_ESCALATION_THRESHOLD_CENTS: ${AGENT_ESCALATION_THRESHOLD_CENTS:-0}
+    AGENT_WEBHOOK_URL: ${AGENT_WEBHOOK_URL:-}
+    AGENT_WEBHOOK_SECRET: ${AGENT_WEBHOOK_SECRET:-}
+    AGENT_SLA_WARNING_SECONDS: ${AGENT_SLA_WARNING_SECONDS:-7200}
+    ERP_CONNECTOR_URL: ${ERP_CONNECTOR_URL:-}
+    ERP_CONNECTOR_TOKEN: ${ERP_CONNECTOR_TOKEN:-}
+    ITSM_CONNECTOR_URL: ${ITSM_CONNECTOR_URL:-}
+    ITSM_CONNECTOR_TOKEN: ${ITSM_CONNECTOR_TOKEN:-}
+    HRM_CONNECTOR_URL: ${HRM_CONNECTOR_URL:-}
+    HRM_CONNECTOR_TOKEN: ${HRM_CONNECTOR_TOKEN:-}
+    IAM_CONNECTOR_URL: ${IAM_CONNECTOR_URL:-}
+    IAM_CONNECTOR_TOKEN: ${IAM_CONNECTOR_TOKEN:-}
     CHECKPOINT_RETENTION_DAYS: ${CHECKPOINT_RETENTION_DAYS:-30}
     HOUSEKEEPING_INTERVAL_SECONDS: ${HOUSEKEEPING_INTERVAL_SECONDS:-300}
     OCR_ENABLED: ${OCR_ENABLED:-true}
@@ -214,6 +225,51 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  notify-relay:
+    <<: *app
+    command: ["uvicorn", "ragent.notify_relay:create_app", "--factory", "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]
+    restart: unless-stopped
+    environment:
+      AGENT_WEBHOOK_SECRET: ${AGENT_WEBHOOK_SECRET:-}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      GMAIL_USER: ${GMAIL_USER:-}
+      GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:-}
+      NOTIFY_FROM_NAME: ${NOTIFY_FROM_NAME:-Ragent Workflow}
+      NOTIFY_DEFAULT_EMAIL: ${NOTIFY_DEFAULT_EMAIL:-}
+      NOTIFY_MANAGER_EMAIL: ${NOTIFY_MANAGER_EMAIL:-}
+      NOTIFY_ADMIN_EMAIL: ${NOTIFY_ADMIN_EMAIL:-}
+      NOTIFY_WEB_URL: ${NOTIFY_WEB_URL:-http://localhost:3000}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+
+  jira-bridge:
+    <<: *app
+    command: ["uvicorn", "ragent.jira_bridge:create_app", "--factory", "--host", "0.0.0.0", "--port", "8091", "--no-access-log"]
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql+psycopg://ragent:${POSTGRES_PASSWORD:-ragent-local}@postgres:5432/ragent
+      ITSM_CONNECTOR_TOKEN: ${ITSM_CONNECTOR_TOKEN:-}
+      JIRA_BASE_URL: ${JIRA_BASE_URL:-}
+      JIRA_EMAIL: ${JIRA_EMAIL:-}
+      JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
+      JIRA_PROJECT_KEY: ${JIRA_PROJECT_KEY:-}
+      JIRA_ISSUE_TYPE: ${JIRA_ISSUE_TYPE:-Task}
+      JIRA_API_VERSION: ${JIRA_API_VERSION:-3}
+      NOTIFY_WEB_URL: ${NOTIFY_WEB_URL:-http://localhost:3000}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
 
   web:
     image: ${RAGENT_WEB_IMAGE:-ragent/web:local}
