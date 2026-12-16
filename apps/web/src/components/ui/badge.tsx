@@ -4,7 +4,7 @@ import { cn, statusLabels } from "@/lib/utils";
 type BadgeVariant = "default" | "secondary" | "outline" | "success" | "info" | "warning" | "destructive";
 
 const badgeVariants: Record<BadgeVariant, string> = {
-  default: "bg-primary-soft text-primary border-primary/20",
+  default: "bg-primary-soft text-primary-soft-foreground border-primary/25",
   secondary: "bg-muted text-muted-foreground border-transparent",
   outline: "bg-transparent text-foreground border-border",
   success: "bg-success/12 text-success border-success/20",

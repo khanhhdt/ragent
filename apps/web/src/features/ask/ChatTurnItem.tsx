@@ -189,11 +189,11 @@ export function ChatTurnItem({
                           className={cn(
                             "inline-flex max-w-[260px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors",
                             active
-                              ? "border-primary bg-primary-soft text-primary shadow-2xs"
+                              ? "border-primary bg-primary-soft text-primary-soft-foreground shadow-2xs"
                               : "border-border bg-card text-foreground hover:border-primary/40 hover:bg-muted/60",
                           )}
                         >
-                          <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded bg-primary-soft px-1 font-mono text-xs font-semibold text-primary">
+                          <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded bg-primary-soft px-1 font-mono text-xs font-semibold text-primary-soft-foreground">
                             {cIndex + 1}
                           </span>
                           <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />

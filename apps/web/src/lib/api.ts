@@ -3,6 +3,20 @@ import type { Answer, QueryFilters, StreamStatus } from "./types";
 
 export let auth: Keycloak;
 
+export function parseOidcProviderConfig(
+  rawProvider: string,
+  fallbackClientId: string,
+): { issuer: string; clientId: string } {
+  if (!rawProvider || rawProvider.trimStart().startsWith("<")) {
+    return { issuer: "", clientId: fallbackClientId };
+  }
+  const [configuredIssuer = "", configuredClient = ""] = rawProvider.split("\n");
+  return {
+    issuer: configuredIssuer.trim(),
+    clientId: configuredClient.trim() || fallbackClientId,
+  };
+}
+
 export async function initializeAuth() {
   let url = import.meta.env.VITE_OIDC_URL || "http://localhost:8080";
   let issuer = import.meta.env.VITE_OIDC_ISSUER || "";
@@ -10,12 +24,16 @@ export async function initializeAuth() {
   if (!import.meta.env.DEV) {
     const response = await fetch("/app-config/oidc", { cache: "no-store" });
     if (!response.ok) throw new Error("Không đọc được cấu hình đăng nhập.");
-    url = (await response.text()).trim();
+    const oidcText = (await response.text()).trim();
+    if (!oidcText || oidcText.startsWith("<")) {
+      throw new Error("Không đọc được cấu hình đăng nhập SSO từ máy chủ.");
+    }
+    url = oidcText;
     const provider = await fetch("/app-config/oidc-provider", { cache: "no-store" });
     if (provider.ok) {
-      const [configuredIssuer, configuredClient] = (await provider.text()).split("\n");
-      issuer = configuredIssuer.trim();
-      clientId = configuredClient?.trim() || clientId;
+      const parsed = parseOidcProviderConfig(await provider.text(), clientId);
+      issuer = parsed.issuer;
+      clientId = parsed.clientId;
     }
   }
   auth = new Keycloak(issuer ? { oidcProvider: issuer, clientId } : { url, realm: "ragent", clientId });

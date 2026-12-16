@@ -153,12 +153,18 @@ export function CommandMenu({
                   className={cn(
                     "flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm transition-colors",
                     idx === activeIndex
-                      ? "bg-primary-soft text-primary"
+                      ? "bg-primary-soft text-primary-soft-foreground"
                       : "text-foreground hover:bg-muted/70",
                   )}
                 >
                   <span className="flex items-center gap-2.5">
-                    <span className={cn(idx === activeIndex ? "text-primary" : "text-muted-foreground")}>
+                    <span
+                      className={cn(
+                        idx === activeIndex
+                          ? "text-primary-soft-foreground"
+                          : "text-muted-foreground",
+                      )}
+                    >
                       {item.icon}
                     </span>
                     <span className="font-medium">{item.label}</span>

@@ -136,7 +136,7 @@ export function HistoryPanel({
                       className={cn(
                         "group flex items-center gap-1 rounded-lg px-2.5 py-2 transition-colors",
                         active
-                          ? "bg-primary-soft text-primary"
+                          ? "bg-primary-soft text-primary-soft-foreground"
                           : "text-foreground/90 hover:bg-muted/70",
                       )}
                     >

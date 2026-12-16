@@ -570,6 +570,7 @@ export function RunDetailsCard({
               {showUpload && (
                 <div className="flex flex-wrap items-center gap-2">
                   <select
+                    aria-label="Loại chứng từ đính kèm"
                     value={attachmentKind}
                     onChange={(e) => setAttachmentKind(e.target.value)}
                     className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"

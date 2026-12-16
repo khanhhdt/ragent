@@ -26,6 +26,7 @@ import { queryKeys } from "@/lib/query";
 import type { Profile, Tab } from "@/lib/types";
 import { cn, errorMessage, formatRole, getInitials } from "@/lib/utils";
 import { CommandMenu, type CommandItem, type ThemeMode } from "@/components/command-menu";
+import { ErrorBoundary } from "@/components/error-boundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -535,7 +536,7 @@ export function App() {
                     "relative flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
                     collapsed && !isMobile && "justify-center px-2",
                     active
-                      ? "bg-primary-soft font-semibold text-primary"
+                      ? "bg-primary-soft font-semibold text-primary-soft-foreground"
                       : "font-medium text-muted-foreground hover:bg-muted/90 hover:text-foreground",
                   )}
                 >
@@ -586,7 +587,7 @@ export function App() {
             side="right"
             disabled={!collapsed || isMobile}
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary ring-1 ring-primary/15">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary-soft-foreground ring-1 ring-primary/20">
               {initials}
             </span>
           </SimpleTooltip>
@@ -618,6 +619,12 @@ export function App() {
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[70] focus:rounded-lg focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-pop"
+      >
+        Bỏ qua tới nội dung chính
+      </a>
       {/* Desktop sidebar */}
       <aside
         className={cn(
@@ -709,7 +716,10 @@ export function App() {
         </header>
 
         <main
+          id="main-content"
+          tabIndex={-1}
           className={cn(
+            "focus:outline-none",
             isAskRoute
               ? "flex h-[calc(100vh-3.5rem)] w-full flex-col overflow-hidden"
               : "mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6 lg:px-8",
@@ -724,41 +734,43 @@ export function App() {
             </div>
           )}
 
-          <Suspense
-            fallback={
-              isAskRoute ? (
-                <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-                  <Spinner className="text-primary" /> Đang tải không gian hỏi đáp…
-                </div>
-              ) : (
-                <PageSkeleton />
-              )
-            }
-          >
-            <Routes>
-              {profile.features.rag && (
-                <>
-                  <Route path="/ask" element={<AskWorkspace resetSignal={askResetSignal} />} />
-                  <Route
-                    path="/ask/:conversationId"
-                    element={<AskWorkspace resetSignal={askResetSignal} />}
-                  />
-                  <Route path="/docs" element={<DocumentsPage currentMemberId={profile.id} />} />
-                </>
-              )}
-              {profile.features.agent && (
-                <>
-                  <Route path="/requests" element={<AgentPage profile={profile} />} />
-                  <Route path="/requests/:runId" element={<AgentPage profile={profile} />} />
-                  {canApprove && <Route path="/approvals" element={<ApprovalsPage />} />}
-                </>
-              )}
-              {profile.features.rag && profile.role === "operator" && (
-                <Route path="/eval" element={<EvalPage />} />
-              )}
-              <Route path="*" element={<Navigate to={defaultPath} replace />} />
-            </Routes>
-          </Suspense>
+          <ErrorBoundary resetKey={location.pathname}>
+            <Suspense
+              fallback={
+                isAskRoute ? (
+                  <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
+                    <Spinner className="text-primary" /> Đang tải không gian hỏi đáp…
+                  </div>
+                ) : (
+                  <PageSkeleton />
+                )
+              }
+            >
+              <Routes>
+                {profile.features.rag && (
+                  <>
+                    <Route path="/ask" element={<AskWorkspace resetSignal={askResetSignal} />} />
+                    <Route
+                      path="/ask/:conversationId"
+                      element={<AskWorkspace resetSignal={askResetSignal} />}
+                    />
+                    <Route path="/docs" element={<DocumentsPage currentMemberId={profile.id} />} />
+                  </>
+                )}
+                {profile.features.agent && (
+                  <>
+                    <Route path="/requests" element={<AgentPage profile={profile} />} />
+                    <Route path="/requests/:runId" element={<AgentPage profile={profile} />} />
+                    {canApprove && <Route path="/approvals" element={<ApprovalsPage />} />}
+                  </>
+                )}
+                {profile.features.rag && profile.role === "operator" && (
+                  <Route path="/eval" element={<EvalPage />} />
+                )}
+                <Route path="*" element={<Navigate to={defaultPath} replace />} />
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 
