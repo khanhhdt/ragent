@@ -447,3 +447,27 @@ class SupportFeedbackRequest(BaseModel):
     subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=200)]
     description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=4000)]
     page_path: str | None = Field(default=None, max_length=255)
+
+
+SupportFeedbackStatus = Literal["open", "in_progress", "resolved"]
+
+
+class SupportFeedbackStatusUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: SupportFeedbackStatus
+
+
+class WorkspaceSettingsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    brand_name: str | None = Field(default=None, max_length=120)
+    brand_tagline: str | None = Field(default=None, max_length=200)
+    maintenance_notice: str | None = Field(default=None, max_length=300)
+
+    @model_validator(mode="after")
+    def normalize(self):
+        for field_name in ("brand_name", "brand_tagline", "maintenance_notice"):
+            val = getattr(self, field_name)
+            if val is not None:
+                cleaned = " ".join(val.split())
+                setattr(self, field_name, cleaned or None)
+        return self

@@ -1,4 +1,11 @@
-export type Tab = "home" | "ask" | "docs" | "agent" | "approval" | "members" | "eval";
+export type Tab = "home" | "ask" | "docs" | "agent" | "approval" | "members" | "audit" | "admin" | "eval";
+
+export type WorkspaceBranding = {
+  name: string;
+  brand_name?: string | null;
+  brand_tagline?: string | null;
+  maintenance_notice?: string | null;
+};
 
 export type Profile = {
   id: string;
@@ -12,6 +19,9 @@ export type Profile = {
   model: string;
   can_approve?: boolean;
   can_manage_members?: boolean;
+  can_view_audit?: boolean;
+  can_manage_workspace?: boolean;
+  workspace?: WorkspaceBranding;
   features: { rag: boolean; agent: boolean };
 };
 
@@ -570,4 +580,110 @@ export type HomeSummary = {
     starts_at: string;
     expires_at: string;
   }[];
+};
+
+export type UserSessionItem = {
+  id: string;
+  ip_address: string | null;
+  started_at: string | null;
+  last_access_at: string | null;
+  clients: string[];
+  is_current: boolean;
+};
+
+export type UserSessionsResponse = {
+  enabled: boolean;
+  current_session_id: string | null;
+  items: UserSessionItem[];
+};
+
+export type AdminAuditItem = {
+  id: string;
+  run_id: string;
+  workflow_id: string;
+  request_snippet: string;
+  department: string;
+  action: string;
+  actor_id: string | null;
+  actor_name: string;
+  details: Record<string, unknown> | null;
+  created_at: string;
+};
+
+export type AdminAuditResponse = {
+  total: number;
+  actions: string[];
+  items: AdminAuditItem[];
+};
+
+export type AdminSupportFeedbackItem = {
+  id: string;
+  kind: "bug" | "suggestion" | "question" | string;
+  subject: string;
+  description: string;
+  page_path: string | null;
+  status: "open" | "in_progress" | "resolved" | string;
+  member_name: string;
+  created_at: string;
+};
+
+export type AdminAnalyticsResponse = {
+  kpis: {
+    total_members: number;
+    active_members: number;
+    total_conversations: number;
+    messages_7d: number;
+    messages_30d: number;
+    feedback_up: number;
+    feedback_down: number;
+    satisfaction_pct: number | null;
+    total_documents: number;
+    ready_documents: number;
+    failed_documents: number;
+    total_runs: number;
+    succeeded_runs: number;
+    pending_runs: number;
+    open_support_feedback: number;
+  };
+  by_department: {
+    department: string;
+    members: number;
+    documents: number;
+    runs: number;
+  }[];
+  by_workflow: {
+    workflow_id: string;
+    total: number;
+    succeeded: number;
+    pending: number;
+    failed: number;
+  }[];
+  support_feedback: AdminSupportFeedbackItem[];
+  services_health: {
+    name: string;
+    status: "ok" | "warn" | "error" | string;
+    detail: string;
+  }[];
+};
+
+export type WorkflowPolicyItem = {
+  workflow_id: string;
+  enabled: boolean;
+  approval_ttl_seconds: number;
+  auto_approve_max_cents: number;
+  escalation_threshold_cents: number;
+  escalation_threshold_vnd: number | null;
+  extended_leave_days: number | null;
+  max_jit_days: number | null;
+  require_two_step_approval: boolean;
+  updated_at: string | null;
+};
+
+export type WorkspaceSettings = {
+  tenant_id: string;
+  name: string;
+  brand_name: string | null;
+  brand_tagline: string | null;
+  maintenance_notice: string | null;
+  allow_external_llm: boolean;
 };

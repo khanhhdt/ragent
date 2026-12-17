@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Camera,
+  Globe,
   KeyRound,
   Keyboard,
+  Laptop,
   LayoutGrid,
+  LogOut,
   Monitor,
   Moon,
+  RefreshCw,
   Shield,
   Sparkles,
   Sun,
@@ -17,8 +21,8 @@ import {
 import { api, auth, json } from "@/lib/api";
 import type { DefaultRoute, DensityMode } from "@/lib/preferences";
 import { queryKeys } from "@/lib/query";
-import type { Profile } from "@/lib/types";
-import { cn, errorMessage, formatRole } from "@/lib/utils";
+import type { Profile, UserSessionsResponse } from "@/lib/types";
+import { cn, errorMessage, formatDateTime, formatRole } from "@/lib/utils";
 import type { ThemeMode } from "@/components/command-menu";
 import { UserAvatar } from "@/components/user-avatar";
 import { Badge } from "@/components/ui/badge";
@@ -32,7 +36,7 @@ import { useToast } from "@/components/ui/toast";
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 const ALLOWED_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
 
-export type ProfileDialogTab = "profile" | "security";
+export type ProfileDialogTab = "profile" | "security" | "sessions";
 
 export function ProfileDialog({
   open,
@@ -79,6 +83,35 @@ export function ProfileDialog({
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [error, setError] = useState("");
+
+  const sessionsQuery = useQuery({
+    queryKey: queryKeys.mySessions,
+    queryFn: () => api<UserSessionsResponse>("/v1/me/sessions"),
+    enabled: open && tab === "sessions",
+  });
+
+  const revokeSessionMutation = useMutation({
+    mutationFn: (sessionId: string) =>
+      api(`/v1/me/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
+    onSuccess: () => {
+      toast.success("Đã đăng xuất thiết bị khỏi hệ thống.");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mySessions });
+    },
+    onError: (err) => toast.error(`Không thể đăng xuất phiên: ${errorMessage(err)}`),
+  });
+
+  const logoutOthersMutation = useMutation({
+    mutationFn: () => api<{ revoked: number }>("/v1/me/sessions/logout-others", { method: "POST" }),
+    onSuccess: (res) => {
+      toast.success(
+        res.revoked > 0
+          ? `Đã đăng xuất ${res.revoked} phiên trên các thiết bị khác.`
+          : "Không có phiên đăng nhập nào khác để đăng xuất.",
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mySessions });
+    },
+    onError: (err) => toast.error(`Không thể đăng xuất thiết bị khác: ${errorMessage(err)}`),
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -212,10 +245,13 @@ export function ProfileDialog({
         >
           <TabsList className="w-full justify-start">
             <TabsTrigger value="profile" className="flex-1">
-              <UserRound className="h-3.5 w-3.5" /> Hồ sơ cá nhân
+              <UserRound className="h-3.5 w-3.5" /> Hồ sơ
             </TabsTrigger>
             <TabsTrigger value="security" className="flex-1">
-              <Shield className="h-3.5 w-3.5" /> Bảo mật & Giao diện
+              <Shield className="h-3.5 w-3.5" /> Tùy chọn
+            </TabsTrigger>
+            <TabsTrigger value="sessions" className="flex-1">
+              <Laptop className="h-3.5 w-3.5" /> Phiên thiết bị
             </TabsTrigger>
           </TabsList>
 
@@ -530,6 +566,130 @@ export function ProfileDialog({
             )}
 
             <div className="flex justify-end border-t border-border pt-4">
+              <Button variant="outline" onClick={onClose}>
+                Đóng
+              </Button>
+            </div>
+          </TabsContent>
+
+          {/* Tab 3: Active Sessions */}
+          <TabsContent value="sessions" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">
+                  Thiết bị &amp; Phiên đang đăng nhập
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Kiểm tra các phiên SSO đang hoạt động và đăng xuất từ xa khỏi thiết bị lạ.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                onClick={() => void sessionsQuery.refetch()}
+                disabled={sessionsQuery.isFetching}
+                aria-label="Làm mới danh sách phiên"
+              >
+                <RefreshCw
+                  className={cn("h-3.5 w-3.5", sessionsQuery.isFetching && "animate-spin")}
+                />
+              </Button>
+            </div>
+
+            <ErrorAlert
+              error={sessionsQuery.error ? errorMessage(sessionsQuery.error) : ""}
+            />
+
+            {sessionsQuery.isLoading ? (
+              <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+                <Spinner /> Đang tải phiên đăng nhập…
+              </div>
+            ) : !sessionsQuery.data?.enabled ? (
+              <div className="rounded-xl border border-border bg-muted/30 p-4 text-xs text-muted-foreground">
+                Quản lý phiên đa thiết bị cần bật kết nối Keycloak Admin API trên máy chủ.
+              </div>
+            ) : sessionsQuery.data.items.length === 0 ? (
+              <div className="rounded-xl border border-border bg-muted/30 p-4 text-xs text-muted-foreground">
+                Không tìm thấy phiên hoạt động nào trên máy chủ xác thực.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {sessionsQuery.data.items.map((session) => (
+                  <div
+                    key={session.id}
+                    className={cn(
+                      "flex items-start justify-between gap-3 rounded-xl border p-3 text-xs",
+                      session.is_current
+                        ? "border-primary/30 bg-primary-soft/40"
+                        : "border-border bg-card",
+                    )}
+                  >
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+                        <Globe className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-foreground">
+                            {session.ip_address || "Thiết bị SSO"}
+                          </span>
+                          {session.is_current && <Badge variant="success">Thiết bị hiện tại</Badge>}
+                          {session.clients.map((client) => (
+                            <Badge key={client} variant="secondary">
+                              {client}
+                            </Badge>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          Đăng nhập: {formatDateTime(session.started_at)}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Hoạt động gần nhất: {formatDateTime(session.last_access_at)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {!session.is_current && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 shrink-0 gap-1 px-2 text-xs text-danger hover:bg-danger/10 hover:text-danger"
+                        disabled={revokeSessionMutation.isPending}
+                        onClick={() => revokeSessionMutation.mutate(session.id)}
+                      >
+                        <LogOut className="h-3 w-3" />
+                        Đăng xuất
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+              {sessionsQuery.data?.enabled &&
+              sessionsQuery.data.items.some((s) => !s.is_current) ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  className="gap-1.5 text-xs"
+                  disabled={logoutOthersMutation.isPending}
+                  onClick={() => logoutOthersMutation.mutate()}
+                >
+                  {logoutOthersMutation.isPending ? (
+                    <Spinner className="h-3.5 w-3.5" />
+                  ) : (
+                    <LogOut className="h-3.5 w-3.5" />
+                  )}
+                  Đăng xuất tất cả thiết bị khác
+                </Button>
+              ) : (
+                <span />
+              )}
               <Button variant="outline" onClick={onClose}>
                 Đóng
               </Button>

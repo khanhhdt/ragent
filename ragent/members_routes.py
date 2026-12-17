@@ -2,7 +2,8 @@ from io import BytesIO
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+import jwt
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -15,7 +16,7 @@ from ragent.contracts import (
     ProfileUpdateRequest,
 )
 from ragent.keycloak_admin import IdentityConflict, IdentityNotFound, IdentityUnavailable
-from ragent.models import Member, utcnow
+from ragent.models import Member, Tenant, utcnow
 
 logger = logging.getLogger("ragent.members")
 
@@ -32,6 +33,7 @@ def _avatar_version(item: Member) -> str | None:
 
 
 def serialize_profile(db, member: Member, settings, services) -> dict:
+    tenant = db.get(Tenant, member.tenant_id)
     return {
         "id": member.id,
         "tenant_id": member.tenant_id,
@@ -45,8 +47,31 @@ def serialize_profile(db, member: Member, settings, services) -> dict:
         "can_approve": settings.agent_enabled
         and (member.role in approver_roles(settings) or has_active_delegation(db, member)),
         "can_manage_members": member.role == "admin",
+        "can_view_audit": member.role in {"admin", "operator"},
+        "can_manage_workspace": member.role == "admin",
+        "workspace": {
+            "name": tenant.name if tenant else "Ragent",
+            "brand_name": tenant.brand_name if tenant else None,
+            "brand_tagline": tenant.brand_tagline if tenant else None,
+            "maintenance_notice": tenant.maintenance_notice if tenant else None,
+        },
         "features": {"rag": settings.rag_enabled, "agent": settings.agent_enabled},
     }
+
+
+def _extract_session_id(request: Request) -> str | None:
+    auth_header = request.headers.get("authorization") or ""
+    if not auth_header.lower().startswith("bearer "):
+        return None
+    token = auth_header[7:].strip()
+    if not token:
+        return None
+    try:
+        claims = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
+    except jwt.PyJWTError:
+        return None
+    sid = claims.get("sid") or claims.get("session_state")
+    return str(sid) if sid else None
 
 
 def _serialize_member(item: Member, idp_info: dict | None = None) -> dict:
@@ -158,6 +183,67 @@ def create_router(settings, services, DB, Actor) -> APIRouter:
                 "ETag": f'"{version}"',
             },
         )
+
+    @router.get("/v1/me/sessions")
+    def list_my_sessions(request: Request, actor: Actor):
+        current_sid = _extract_session_id(request)
+        idp = idp_client()
+        if not idp or not idp.enabled:
+            return {
+                "enabled": False,
+                "current_session_id": current_sid,
+                "items": [],
+            }
+        try:
+            sessions = idp.list_user_sessions(actor.subject)
+        except IdentityUnavailable as exc:
+            raise HTTPException(503, str(exc)) from None
+        return {
+            "enabled": True,
+            "current_session_id": current_sid,
+            "items": [
+                {
+                    **item,
+                    "is_current": bool(current_sid and item["id"] == current_sid),
+                }
+                for item in sessions
+            ],
+        }
+
+    @router.delete("/v1/me/sessions/{session_id}")
+    def revoke_my_session(session_id: str, actor: Actor):
+        idp = idp_client()
+        if not idp or not idp.enabled:
+            raise HTTPException(503, "Chưa cấu hình Keycloak Admin API để quản lý phiên đăng nhập.")
+        try:
+            owned_sessions = idp.list_user_sessions(actor.subject)
+        except IdentityUnavailable as exc:
+            raise HTTPException(503, str(exc)) from None
+        if not any(s["id"] == session_id for s in owned_sessions):
+            raise HTTPException(404, "Không tìm thấy phiên đăng nhập thuộc tài khoản của bạn.")
+        try:
+            idp.revoke_session(session_id)
+        except IdentityUnavailable as exc:
+            raise HTTPException(503, str(exc)) from None
+        return {"id": session_id, "revoked": True}
+
+    @router.post("/v1/me/sessions/logout-others")
+    def logout_other_sessions(request: Request, actor: Actor):
+        current_sid = _extract_session_id(request)
+        idp = idp_client()
+        if not idp or not idp.enabled:
+            raise HTTPException(503, "Chưa cấu hình Keycloak Admin API để quản lý phiên đăng nhập.")
+        try:
+            owned_sessions = idp.list_user_sessions(actor.subject)
+            revoked = 0
+            for session in owned_sessions:
+                if current_sid and session["id"] == current_sid:
+                    continue
+                idp.revoke_session(session["id"])
+                revoked += 1
+        except IdentityUnavailable as exc:
+            raise HTTPException(503, str(exc)) from None
+        return {"revoked": revoked}
 
     @router.get("/v1/members")
     def list_members(db: DB, actor: Actor, response: Response, include_inactive: bool = False):

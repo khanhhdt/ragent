@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from threading import Lock
 from time import monotonic
 from typing import Any
@@ -243,3 +244,47 @@ class KeycloakAdminClient:
             return result
         except IdentityUnavailable:
             return {}
+
+    def list_user_sessions(self, subject: str) -> list[dict[str, Any]]:
+        if not self.enabled:
+            return []
+        response = self._request("GET", f"/users/{subject}/sessions")
+        if response.status_code == 404:
+            return []
+        if response.status_code >= 400:
+            raise IdentityUnavailable(
+                f"Không thể tải danh sách phiên đăng nhập từ Keycloak ({response.status_code})."
+            )
+        sessions: list[dict[str, Any]] = []
+        for raw in response.json() or []:
+            sid = raw.get("id")
+            if not sid:
+                continue
+            start_ms = raw.get("start")
+            last_ms = raw.get("lastAccess")
+            clients_map = raw.get("clients") or {}
+            sessions.append({
+                "id": str(sid),
+                "ip_address": raw.get("ipAddress") or None,
+                "started_at": (
+                    datetime.fromtimestamp(start_ms / 1000, tz=timezone.utc).isoformat()
+                    if isinstance(start_ms, (int, float))
+                    else None
+                ),
+                "last_access_at": (
+                    datetime.fromtimestamp(last_ms / 1000, tz=timezone.utc).isoformat()
+                    if isinstance(last_ms, (int, float))
+                    else None
+                ),
+                "clients": list(clients_map.values()) if isinstance(clients_map, dict) else [],
+            })
+        sessions.sort(key=lambda item: item.get("last_access_at") or "", reverse=True)
+        return sessions
+
+    def revoke_session(self, session_id: str) -> None:
+        response = self._request("DELETE", f"/sessions/{session_id}")
+        if response.status_code in {200, 204, 404}:
+            return
+        raise IdentityUnavailable(
+            f"Không thể đăng xuất phiên khỏi Keycloak ({response.status_code})."
+        )

@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from ragent.admin_routes import create_router as create_admin_router
 from ragent.agent.routes import create_router as create_agent_router
 from ragent.agent.workflows import approver_roles, has_active_delegation
 from ragent.config import Settings
@@ -143,6 +144,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     app.include_router(create_members_router(settings, services, DB, Actor))
     app.include_router(create_workspace_router(settings, services, DB, Actor))
+    app.include_router(create_admin_router(settings, services, DB, Actor))
 
     @app.get("/v1/directory")
     def directory(db: DB, member: Actor):

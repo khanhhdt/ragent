@@ -30,6 +30,9 @@ class Tenant(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     name: Mapped[str] = mapped_column(String(100))
     allow_external_llm: Mapped[bool] = mapped_column(default=False)
+    brand_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    brand_tagline: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    maintenance_notice: Mapped[str | None] = mapped_column(String(300), nullable=True)
 
 
 class Member(Base):

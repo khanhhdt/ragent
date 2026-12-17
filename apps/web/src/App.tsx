@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import {
+  AlertTriangle,
   ArrowRight,
   Bell,
   BookOpen,
@@ -12,6 +13,7 @@ import {
   HelpCircle,
   KeyRound,
   Keyboard,
+  Laptop,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -23,8 +25,10 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  ScrollText,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   UserCog,
@@ -100,6 +104,12 @@ const EvalPage = lazy(() =>
 const MembersPage = lazy(() =>
   import("@/features/members/MembersPage").then((m) => ({ default: m.MembersPage })),
 );
+const AuditPage = lazy(() =>
+  import("@/features/audit/AuditPage").then((m) => ({ default: m.AuditPage })),
+);
+const AdminConsolePage = lazy(() =>
+  import("@/features/admin/AdminConsolePage").then((m) => ({ default: m.AdminConsolePage })),
+);
 
 type NavGroup = "Không gian" | "Tri thức" | "Quy trình" | "Quản trị";
 
@@ -160,6 +170,22 @@ const NAV_ITEMS: NavItem[] = [
     description: "Thêm tài khoản nhân viên, phân phòng ban, vai trò và thu hồi quyền truy cập.",
     group: "Quản trị",
     icon: Users,
+  },
+  {
+    id: "audit",
+    path: "/audit",
+    label: "Nhật ký kiểm toán",
+    description: "Tra cứu tập trung mọi thao tác phê duyệt, thực thi quy trình và xuất CSV kiểm toán.",
+    group: "Quản trị",
+    icon: ScrollText,
+  },
+  {
+    id: "admin",
+    path: "/admin",
+    label: "Quản trị hệ thống",
+    description: "Phân tích mức độ sử dụng, sức khỏe dịch vụ, chính sách quy trình và thương hiệu tổ chức.",
+    group: "Quản trị",
+    icon: SlidersHorizontal,
   },
   {
     id: "eval",
@@ -404,6 +430,12 @@ export function App() {
     profile?.features.agent && (profile.can_approve ?? profile.role === "manager"),
   );
   const canManageMembers = Boolean(profile && (profile.can_manage_members ?? profile.role === "admin"));
+  const canViewAudit = Boolean(
+    profile && (profile.can_view_audit ?? (profile.role === "admin" || profile.role === "operator")),
+  );
+  const canManageWorkspace = Boolean(
+    profile && (profile.can_manage_workspace ?? profile.role === "admin"),
+  );
 
   const { data: pendingApprovalsList = [] } = useQuery({
     queryKey: queryKeys.approvals("pending"),
@@ -447,13 +479,17 @@ export function App() {
           ? true
           : item.id === "members"
             ? canManageMembers
-            : item.id === "agent" || item.id === "approval"
-              ? profile.features.agent
-              : profile.features.rag) &&
+            : item.id === "audit"
+              ? canViewAudit
+              : item.id === "admin"
+                ? canManageWorkspace
+                : item.id === "agent" || item.id === "approval"
+                  ? profile.features.agent
+                  : profile.features.rag) &&
         (item.id !== "approval" || canApprove) &&
         (item.id !== "eval" || profile.role === "operator"),
     );
-  }, [profile, canApprove, canManageMembers]);
+  }, [profile, canApprove, canManageMembers, canViewAudit, canManageWorkspace]);
 
   const navGroups = useMemo(() => {
     const groups: { name: NavGroup; items: NavItem[] }[] = [];
@@ -699,8 +735,13 @@ export function App() {
           {!collapsed && (
             <div className="min-w-0 flex-1">
               <strong className="block truncate text-sm font-bold tracking-tight text-foreground">
-                Ragent
+                {profile.workspace?.brand_name || "Ragent"}
               </strong>
+              {profile.workspace?.brand_tagline && (
+                <span className="block truncate text-[11px] text-muted-foreground">
+                  {profile.workspace.brand_tagline}
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -837,7 +878,16 @@ export function App() {
               }}
             >
               <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
-              Đổi mật khẩu & Giao diện
+              Đổi mật khẩu &amp; Tùy chọn
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                setMobileMenuOpen(false);
+                setProfileDialog({ open: true, tab: "sessions" });
+              }}
+            >
+              <Laptop className="h-3.5 w-3.5 text-muted-foreground" />
+              Phiên đăng nhập &amp; Thiết bị
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" onSelect={() => void logoutSession()}>
@@ -984,6 +1034,16 @@ export function App() {
 
         <NetworkStatusBanner />
 
+        {profile.workspace?.maintenance_notice && (
+          <div
+            role="status"
+            className="flex items-center justify-center gap-2 border-b border-warning/30 bg-warning/12 px-4 py-2 text-xs font-medium text-warning"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{profile.workspace.maintenance_notice}</span>
+          </div>
+        )}
+
         <main
           id="main-content"
           tabIndex={-1}
@@ -1046,6 +1106,13 @@ export function App() {
                 )}
                 {canManageMembers && (
                   <Route path="/members" element={<MembersPage currentMemberId={profile.id} />} />
+                )}
+                {canViewAudit && <Route path="/audit" element={<AuditPage />} />}
+                {canManageWorkspace && (
+                  <Route
+                    path="/admin"
+                    element={<AdminConsolePage profile={profile} onProfileChange={setProfile} />}
+                  />
                 )}
                 {profile.features.rag && profile.role === "operator" && (
                   <Route path="/eval" element={<EvalPage />} />
