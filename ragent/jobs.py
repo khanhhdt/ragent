@@ -102,6 +102,7 @@ def _run_detached_ingest(services, job_id: str, tenant_id: str, target_id: str, 
             if job and job.status == "running" and job.attempts == attempts:
                 job.error = error_text
                 job.locked_until = None
+                job.updated_at = utcnow()
                 if terminal:
                     job.status = "failed"
                     JOB_FAILURES.labels(job.kind).inc()
@@ -142,6 +143,7 @@ def _run_detached_workflow(
             if job and job.status == "running" and job.attempts == attempts:
                 job.error = error_text
                 job.locked_until = None
+                job.updated_at = utcnow()
                 if terminal:
                     job.status = "failed"
                     JOB_FAILURES.labels(job.kind).inc()
@@ -189,6 +191,7 @@ def process_one(services, kinds: list[str] | None = None) -> bool:
             return False
         queue_wait_ms = max(0.0, (now - utc_time(job.available_at)).total_seconds() * 1000)
         job.attempts += 1
+        job.updated_at = now
 
         if job.kind == "ingest":
             job.status = "running"
@@ -220,10 +223,12 @@ def process_one(services, kinds: list[str] | None = None) -> bool:
                     HANDLERS[job.kind](db, services, job)
                 job.status = "succeeded"
                 job.locked_until = None
+                job.updated_at = utcnow()
             except Exception as error:
                 error_text = _format_job_error(error)
                 job.error = error_text
                 job.locked_until = None
+                job.updated_at = utcnow()
                 terminal = isinstance(error, InvalidDocument) or job.attempts >= MAX_ATTEMPTS
                 if terminal:
                     job.status = "failed"

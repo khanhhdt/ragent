@@ -1,17 +1,29 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
+import { BackgroundJobsTray } from "@/components/background-jobs-tray";
 import { CommandMenu } from "@/components/command-menu";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { MarkdownContent } from "@/components/markdown";
+import { NotificationCenter } from "@/components/notification-center";
 import { ProfileDialog } from "@/components/profile-dialog";
 import { ToastProvider } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApprovalsPage } from "@/features/approvals/ApprovalsPage";
 import { HistoryPanel } from "@/features/ask/HistoryPanel";
 import { DocumentSheets } from "@/features/documents/DocumentSheets";
+import { HomePage } from "@/features/home/HomePage";
 import { MembersPage } from "@/features/members/MembersPage";
-import type { Citation, ConversationSummary, DocumentRow, ManagedMember, Run } from "@/lib/types";
+import type {
+  Citation,
+  ConversationSummary,
+  DocumentRow,
+  HomeSummary,
+  ManagedMember,
+  Profile,
+  Run,
+} from "@/lib/types";
 import {
   formatDocumentCategory,
   formatRelevance,
@@ -36,11 +48,13 @@ function renderWithProviders(ui: React.ReactElement) {
     defaultOptions: { queries: { retry: false } },
   });
   return render(
-    <QueryClientProvider client={client}>
-      <TooltipProvider>
-        <ToastProvider>{ui}</ToastProvider>
-      </TooltipProvider>
-    </QueryClientProvider>,
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <ToastProvider>{ui}</ToastProvider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -201,9 +215,23 @@ describe("ApprovalsPage", () => {
       },
     ];
 
-    vi.mocked(api).mockResolvedValue(mockRuns);
+    const mockManagerProfile: Profile = {
+      id: "m-linh",
+      tenant_id: "t-alpha",
+      role: "manager",
+      department: "sales",
+      display_name: "Linh Manager",
+      can_approve: true,
+      model: "fake",
+      features: { rag: true, agent: true },
+    };
 
-    renderWithProviders(<ApprovalsPage />);
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path === "/v1/agent/delegations") return [];
+      return mockRuns;
+    });
+
+    renderWithProviders(<ApprovalsPage profile={mockManagerProfile} />);
 
     await waitFor(() => {
       expect(screen.getAllByText("Hoàn ứng 1,5 triệu tiếp khách đối tác").length).toBeGreaterThan(0);
@@ -415,5 +443,136 @@ describe("ProfileDialog", () => {
       );
       expect(onProfileChange).toHaveBeenCalledWith(updatedProfile);
     });
+  });
+});
+
+describe("NotificationCenter, BackgroundJobsTray & HomePage", () => {
+  it("renders unread count badge and marks all notifications read", async () => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path.startsWith("/v1/notifications/read-all")) return { marked: 1 };
+      return {
+        unread_count: 1,
+        items: [
+          {
+            id: "n-1",
+            kind: "approval_pending",
+            title: "Cần phê duyệt: Đề xuất mua hàng",
+            body: "Mua 2 màn hình 27 inch cho nhóm kỹ thuật",
+            link_path: "/approvals",
+            entity_type: "agent_run",
+            entity_id: "run-1",
+            read: false,
+            read_at: null,
+            created_at: new Date().toISOString(),
+          },
+        ],
+      };
+    });
+
+    renderWithProviders(<NotificationCenter open onOpenChange={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Cần phê duyệt: Đề xuất mua hàng")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Đọc tất cả/i }));
+    await waitFor(() => {
+      expect(vi.mocked(api)).toHaveBeenCalledWith("/v1/notifications/read-all", { method: "POST" });
+    });
+  });
+
+  it("renders failed background job with retry action", async () => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path === "/v1/jobs/job-1/retry") return { id: "job-1", status: "queued" };
+      return {
+        active_count: 0,
+        items: [
+          {
+            id: "job-1",
+            kind: "ingest",
+            target_id: "ver-1",
+            status: "failed",
+            stage: "Thất bại",
+            title: "Chính sách bảo mật 2026.pdf",
+            subtitle: "Lập chỉ mục · policy.pdf",
+            error: "OCR timeout",
+            attempts: 4,
+            can_retry: true,
+            link_path: "/docs",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      };
+    });
+
+    renderWithProviders(<BackgroundJobsTray />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Chính sách bảo mật 2026.pdf")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Thử lại/i }));
+    await waitFor(() => {
+      expect(vi.mocked(api)).toHaveBeenCalledWith("/v1/jobs/job-1/retry", { method: "POST" });
+    });
+  });
+
+  it("renders HomePage summary KPIs and recent items", async () => {
+    const mockProfile: Profile = {
+      id: "m-linh",
+      tenant_id: "t-alpha",
+      role: "manager",
+      department: "ops",
+      display_name: "Linh Quản Lý",
+      can_approve: true,
+      model: "fake",
+      features: { rag: true, agent: true },
+    };
+    const mockSummary: HomeSummary = {
+      counts: {
+        pending_approvals: 2,
+        my_active_runs: 1,
+        total_documents: 14,
+        active_jobs: 0,
+        unread_notifications: 3,
+        active_delegations_out: 0,
+        active_delegations_in: 0,
+      },
+      pending_approvals: [
+        {
+          approval_id: "ap-1",
+          run_id: "r-1",
+          workflow_id: "leave-request",
+          request: "Xin nghỉ phép năm 2 ngày",
+          requester_name: "Alice",
+          department: "ops",
+          expires_at: new Date(Date.now() + 5 * 3600_000).toISOString(),
+          created_at: new Date().toISOString(),
+        },
+      ],
+      my_recent_runs: [],
+      recent_documents: [
+        {
+          id: "d-1",
+          title: "Quy định làm việc từ xa",
+          category: "policy",
+          status: "ready",
+          owner_name: "Admin",
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      recent_conversations: [],
+      active_delegations: [],
+    };
+    vi.mocked(api).mockResolvedValue(mockSummary);
+
+    renderWithProviders(<HomePage profile={mockProfile} onOpenNotifications={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Xin nghỉ phép năm 2 ngày")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Quy định làm việc từ xa")).toBeInTheDocument();
+    expect(screen.getByText("14")).toBeInTheDocument();
   });
 });

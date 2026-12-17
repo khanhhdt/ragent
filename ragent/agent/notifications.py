@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from ragent.agent.redaction import redact_dict
 from ragent.models import AgentRun, NotificationOutbox, utcnow
+from ragent.notifications import notify_agent_event
 
 logger = logging.getLogger("ragent")
 MAX_NOTIFICATION_ATTEMPTS = 4
@@ -51,6 +52,17 @@ def enqueue_notification(
         attempts=0,
     )
     db.add(row)
+    try:
+        notify_agent_event(
+            db,
+            run,
+            event_type,
+            payload if isinstance(payload, dict) else {},
+            recipient_role=recipient_role,
+            recipient_id=recipient_id,
+        )
+    except Exception:
+        logger.exception("in_app_notification_failed event=%s run_id=%s", event_type, run.id)
     return row
 
 

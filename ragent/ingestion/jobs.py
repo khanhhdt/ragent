@@ -3,7 +3,8 @@ import logging
 from sqlalchemy import select
 
 from ragent.ingestion.documents import chunks_cache_key, extract_chunks, load_or_extract_chunks
-from ragent.models import Document, DocumentVersion, Job
+from ragent.models import Document, DocumentVersion, Job, utcnow
+from ragent.notifications import notify_document_status
 from ragent.observability import operation
 
 logger = logging.getLogger("ragent")
@@ -121,9 +122,11 @@ def ingest_detached(services, job_id: str, tenant_id: str, target_id: str, attem
             if version:
                 version.status = "ready"
             doc.active_version_id = target_id
+            notify_document_status(db, doc, ready=True)
         job.status = "succeeded"
         job.locked_until = None
         job.error = None
+        job.updated_at = utcnow()
 
     if cleanup_written:
         _cleanup_index_best_effort(services, tenant_id, target_id)
@@ -158,6 +161,7 @@ def ingest(db, services, job: Job):
             services.indexes.write(batch, vectors)
     version.status = "ready"
     doc.active_version_id = version.id
+    notify_document_status(db, doc, ready=True)
 
 
 def delete_document(db, services, job: Job):
@@ -183,3 +187,6 @@ def mark_ingest_failed(db, job: Job):
     version = db.get(DocumentVersion, job.target_id)
     if version and version.status not in {"ready", "deleted", "superseded"}:
         version.status = "failed"
+        doc = db.get(Document, version.document_id)
+        if doc and not doc.deleted:
+            notify_document_status(db, doc, ready=False, error=job.error)

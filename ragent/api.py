@@ -27,6 +27,7 @@ from ragent.rag.retrieval import ProviderForbidden, RetrievalUnavailable
 from ragent.rag.routes import create_router as create_rag_router
 from ragent.security import authenticate
 from ragent.services import Services, configure
+from ragent.workspace_routes import create_router as create_workspace_router
 
 
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
@@ -141,6 +142,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         return serialize_profile(db, member, settings, services)
 
     app.include_router(create_members_router(settings, services, DB, Actor))
+    app.include_router(create_workspace_router(settings, services, DB, Actor))
 
     @app.get("/v1/directory")
     def directory(db: DB, member: Actor):

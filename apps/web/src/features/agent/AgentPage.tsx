@@ -196,6 +196,9 @@ export function AgentPage({ profile }: { profile?: Profile }) {
         ? queryClient.invalidateQueries({ queryKey: queryKeys.agentReconciliation })
         : Promise.resolve(),
       queryClient.invalidateQueries({ queryKey: queryKeys.approvals("pending") }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.backgroundJobs }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.homeSummary }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.notifications }),
     ]);
   }
 

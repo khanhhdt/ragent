@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  CalendarClock,
   Check,
   Clock,
   History,
@@ -13,7 +14,7 @@ import {
 } from "lucide-react";
 import { api, json } from "@/lib/api";
 import { queryKeys } from "@/lib/query";
-import type { Run } from "@/lib/types";
+import type { ApprovalDelegationItem, Profile, Run } from "@/lib/types";
 import { cn, errorMessage, formatWorkflow } from "@/lib/utils";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,8 +27,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 import { WORKFLOW_ICONS } from "@/features/agent/AgentPage";
 import { RunDetailsCard } from "@/features/agent/RunDetailsCard";
+import { DelegationPanel } from "./DelegationPanel";
 
-type ApprovalTab = "pending" | "decided";
+type ApprovalTab = "pending" | "decided" | "delegations";
 
 function formatSlaCountdown(expiresAt?: string): {
   label: string;
@@ -55,7 +57,7 @@ function formatSlaCountdown(expiresAt?: string): {
   return { label: `Còn ${Math.max(1, mins)} phút`, variant: "destructive" };
 }
 
-export function ApprovalsPage() {
+export function ApprovalsPage({ profile }: { profile: Profile }) {
   const queryClient = useQueryClient();
   const toast = useToast();
 
@@ -77,17 +79,30 @@ export function ApprovalsPage() {
     return () => clearInterval(timer);
   }, []);
 
+  const approvalStatus = tab === "decided" ? "decided" : "pending";
+
   const { data: runs = [], isLoading: loading, error: queryErr } = useQuery({
-    queryKey: queryKeys.approvals(tab),
-    queryFn: () => api<Run[]>(`/v1/approvals?status=${tab}`),
+    queryKey: queryKeys.approvals(approvalStatus),
+    queryFn: () => api<Run[]>(`/v1/approvals?status=${approvalStatus}`),
+    enabled: tab !== "delegations",
     refetchInterval: tab === "pending" ? 3000 : false,
   });
 
   const { data: pendingList = [] } = useQuery({
     queryKey: queryKeys.approvals("pending"),
     queryFn: () => api<Run[]>("/v1/approvals?status=pending"),
-    enabled: tab === "decided",
+    enabled: tab !== "pending",
   });
+
+  const { data: delegationsList = [] } = useQuery({
+    queryKey: queryKeys.agentDelegations,
+    queryFn: () => api<ApprovalDelegationItem[]>("/v1/agent/delegations"),
+  });
+
+  const activeDelegationsCount = useMemo(() => {
+    const now = Date.now();
+    return delegationsList.filter((d) => d.active && new Date(d.expires_at).getTime() > now).length;
+  }, [delegationsList]);
 
   const pendingCount = tab === "pending" ? runs.length : pendingList.length;
 
@@ -124,6 +139,9 @@ export function ApprovalsPage() {
         queryClient.invalidateQueries({ queryKey: queryKeys.approvals("pending") }),
         queryClient.invalidateQueries({ queryKey: queryKeys.approvals("decided") }),
         queryClient.invalidateQueries({ queryKey: queryKeys.agentRuns }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.homeSummary }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.backgroundJobs }),
       ]);
       toast.success(
         decision === "approve"
@@ -149,7 +167,7 @@ export function ApprovalsPage() {
 
   // Keyboard shortcuts: J / K navigate queue, A approve, R reject
   useEffect(() => {
-    if (confirmAction || runs.length === 0) return;
+    if (confirmAction || tab === "delegations" || runs.length === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -217,6 +235,15 @@ export function ApprovalsPage() {
               <History className="h-3.5 w-3.5" />
               Lịch sử đã xử lý
             </TabsTrigger>
+            <TabsTrigger value="delegations">
+              <CalendarClock className="h-3.5 w-3.5" />
+              Ủy quyền
+              {activeDelegationsCount > 0 && (
+                <Badge variant="default" className="ml-0.5">
+                  {activeDelegationsCount}
+                </Badge>
+              )}
+            </TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -245,7 +272,11 @@ export function ApprovalsPage() {
         )}
       </div>
 
-      <ErrorAlert error={error || (queryErr ? errorMessage(queryErr) : "")} />
+      {tab === "delegations" ? (
+        <DelegationPanel profile={profile} />
+      ) : (
+        <>
+          <ErrorAlert error={error || (queryErr ? errorMessage(queryErr) : "")} />
 
       {loading ? (
         <CardListSkeleton rows={3} />
@@ -423,6 +454,8 @@ export function ApprovalsPage() {
           </div>
         )}
       </ConfirmDialog>
+        </>
+      )}
     </div>
   );
 }

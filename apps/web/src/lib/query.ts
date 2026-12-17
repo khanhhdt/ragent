@@ -29,6 +29,10 @@ export const queryKeys = {
   agentReadyDocs: ["agent", "readyDocs"] as const,
   agentRuns: ["agent", "runs"] as const,
   agentReconciliation: ["agent", "reconciliation"] as const,
+  agentDelegations: ["agent", "delegations"] as const,
+  notifications: ["notifications"] as const,
+  backgroundJobs: ["jobs"] as const,
+  homeSummary: ["home", "summary"] as const,
   evalDatasets: ["eval", "datasets"] as const,
   evalFeedback: (rating: "all" | "down" | "up") => ["eval", "feedback", rating] as const,
 };

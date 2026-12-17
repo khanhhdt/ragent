@@ -26,6 +26,7 @@ from ragent.agent.execution import (
 )
 from ragent.agent.housekeeping import run_housekeeping
 from ragent.agent.notifications import enqueue_notification
+from ragent.notifications import notify_delegation_created
 from ragent.agent.redaction import redact_dict, redact_text
 from ragent.agent.sandbox import TerminalSandboxError
 from ragent.agent.workflows import (
@@ -1029,25 +1030,37 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         if payload.workflow_id and payload.workflow_id not in enabled_workflows(settings):
             raise HTTPException(404, "Workflow not found")
         now = utcnow()
+        starts_at = payload.starts_at or now
+        expires_at = payload.expires_at or (starts_at + timedelta(hours=payload.duration_hours))
+        if expires_at <= starts_at:
+            raise HTTPException(422, "Thời gian kết thúc phải sau thời gian bắt đầu")
+        if expires_at <= now:
+            raise HTTPException(422, "Thời gian kết thúc phải ở trong tương lai")
         row = ApprovalDelegation(
             tenant_id=member.tenant_id,
             delegator_id=member.id,
             delegate_id=delegate.id,
             workflow_id=payload.workflow_id,
-            starts_at=now,
-            expires_at=now + timedelta(hours=payload.duration_hours),
+            starts_at=starts_at,
+            expires_at=expires_at,
             active=True,
         )
         db.add(row)
+        db.flush()
+        delegator_name = member.display_name or member.subject
+        notify_delegation_created(db, row, delegator_name)
         db.commit()
         return {
             "id": row.id,
             "delegator_id": row.delegator_id,
+            "delegator_name": delegator_name,
             "delegate_id": row.delegate_id,
+            "delegate_name": delegate.display_name or delegate.subject,
             "workflow_id": row.workflow_id,
             "starts_at": utc_time(row.starts_at),
             "expires_at": utc_time(row.expires_at),
             "active": row.active,
+            "created_at": utc_time(row.created_at),
         }
 
     @router.delete("/v1/agent/delegations/{delegation_id}")

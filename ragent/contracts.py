@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Literal
 from uuid import UUID
 
@@ -212,6 +212,22 @@ class DelegationCreateRequest(BaseModel):
     delegate_id: UUID
     workflow_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,63}$")
     duration_hours: int = Field(default=72, ge=1, le=720)
+    starts_at: datetime | None = None
+    expires_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.starts_at is not None and self.starts_at.tzinfo is None:
+            self.starts_at = self.starts_at.replace(tzinfo=timezone.utc)
+        if self.expires_at is not None and self.expires_at.tzinfo is None:
+            self.expires_at = self.expires_at.replace(tzinfo=timezone.utc)
+        if self.starts_at is not None and self.expires_at is not None:
+            delta = (self.expires_at - self.starts_at).total_seconds()
+            if delta <= 0:
+                raise ValueError("expires_at must be after starts_at")
+            if delta > 720 * 3600:
+                raise ValueError("Delegation duration cannot exceed 30 days")
+        return self
 
 
 AttachmentKind = Literal["receipt", "nda", "quote", "supporting"]

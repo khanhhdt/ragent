@@ -124,7 +124,11 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
   const queryError = docsQuery.error ? errorMessage(docsQuery.error) : "";
 
   async function invalidateDocuments() {
-    await queryClient.invalidateQueries({ queryKey: queryKeys.documentsAll });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.documentsAll }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.backgroundJobs }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.homeSummary }),
+    ]);
   }
 
   async function runAction(task: () => Promise<void>) {

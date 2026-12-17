@@ -1,4 +1,4 @@
-export type Tab = "ask" | "docs" | "agent" | "approval" | "members" | "eval";
+export type Tab = "home" | "ask" | "docs" | "agent" | "approval" | "members" | "eval";
 
 export type Profile = {
   id: string;
@@ -453,3 +453,118 @@ export type StreamStatus =
   | { stage: "retrieving" }
   | { stage: "generating"; candidates: number }
   | { stage: "verifying" };
+
+export type UserNotificationItem = {
+  id: string;
+  kind:
+    | "approval_pending"
+    | "approval_decided"
+    | "sla_warning"
+    | "run_completed"
+    | "run_failed"
+    | "delegation_granted"
+    | "document_ready"
+    | "document_failed"
+    | "document_shared"
+    | string;
+  title: string;
+  body: string;
+  link_path: string | null;
+  entity_type: string | null;
+  entity_id: string | null;
+  read: boolean;
+  read_at: string | null;
+  created_at: string;
+};
+
+export type NotificationsResponse = {
+  unread_count: number;
+  items: UserNotificationItem[];
+};
+
+export type BackgroundJobItem = {
+  id: string;
+  kind: "ingest" | "delete" | "workflow" | "purchase" | "evaluate" | string;
+  target_id: string;
+  status: "queued" | "running" | "succeeded" | "failed" | string;
+  stage: string;
+  title: string;
+  subtitle: string;
+  error: string | null;
+  attempts: number;
+  can_retry: boolean;
+  link_path: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type BackgroundJobsResponse = {
+  active_count: number;
+  items: BackgroundJobItem[];
+};
+
+export type ApprovalDelegationItem = {
+  id: string;
+  delegator_id: string;
+  delegator_name: string | null;
+  delegate_id: string;
+  delegate_name: string | null;
+  workflow_id: string | null;
+  starts_at: string;
+  expires_at: string;
+  active: boolean;
+  created_at: string;
+};
+
+export type HomeSummary = {
+  counts: {
+    pending_approvals: number;
+    my_active_runs: number;
+    total_documents: number;
+    active_jobs: number;
+    unread_notifications: number;
+    active_delegations_out: number;
+    active_delegations_in: number;
+  };
+  pending_approvals: {
+    approval_id: string;
+    run_id: string;
+    workflow_id: string;
+    request: string;
+    requester_name: string;
+    department: string;
+    expires_at: string;
+    created_at: string;
+  }[];
+  my_recent_runs: {
+    id: string;
+    workflow_id: string;
+    status: string;
+    request: string;
+    created_at: string;
+    updated_at: string;
+  }[];
+  recent_documents: {
+    id: string;
+    title: string;
+    category: string | null;
+    status: string;
+    owner_name: string;
+    updated_at: string;
+  }[];
+  recent_conversations: {
+    id: string;
+    title: string;
+    message_count: number;
+    updated_at: string;
+  }[];
+  active_delegations: {
+    id: string;
+    direction: "outgoing" | "incoming";
+    delegator_name: string;
+    delegate_name: string;
+    workflow_id: string | null;
+    starts_at: string;
+    expires_at: string;
+  }[];
+};

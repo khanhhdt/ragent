@@ -3,12 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import {
   ArrowRight,
+  Bell,
   BookOpen,
   Boxes,
   ChevronsUpDown,
   FileSearch,
   FlaskConical,
   KeyRound,
+  LayoutDashboard,
   Lock,
   LogOut,
   Menu,
@@ -36,8 +38,10 @@ import {
 import { queryKeys } from "@/lib/query";
 import type { Profile, Tab } from "@/lib/types";
 import { cn, errorMessage, formatRole } from "@/lib/utils";
+import { BackgroundJobsTray } from "@/components/background-jobs-tray";
 import { CommandMenu, type CommandItem, type ThemeMode } from "@/components/command-menu";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { NotificationCenter } from "@/components/notification-center";
 import { ProfileDialog, type ProfileDialogTab } from "@/components/profile-dialog";
 import { UserAvatar } from "@/components/user-avatar";
 import { Badge } from "@/components/ui/badge";
@@ -56,6 +60,9 @@ import { Sheet } from "@/components/ui/sheet";
 import { PageSkeleton } from "@/components/ui/skeleton";
 import { SimpleTooltip } from "@/components/ui/tooltip";
 
+const HomePage = lazy(() =>
+  import("@/features/home/HomePage").then((m) => ({ default: m.HomePage })),
+);
 const AskWorkspace = lazy(() =>
   import("@/features/ask/AskWorkspace").then((m) => ({ default: m.AskWorkspace })),
 );
@@ -75,7 +82,7 @@ const MembersPage = lazy(() =>
   import("@/features/members/MembersPage").then((m) => ({ default: m.MembersPage })),
 );
 
-type NavGroup = "Tri thức" | "Quy trình" | "Quản trị";
+type NavGroup = "Không gian" | "Tri thức" | "Quy trình" | "Quản trị";
 
 interface NavItem {
   id: Tab;
@@ -87,6 +94,14 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  {
+    id: "home",
+    path: "/home",
+    label: "Tổng quan",
+    description: "Tình hình phê duyệt, yêu cầu đang xử lý, tài liệu và hội thoại gần đây.",
+    group: "Không gian",
+    icon: LayoutDashboard,
+  },
   {
     id: "ask",
     path: "/ask",
@@ -265,6 +280,7 @@ export function App() {
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileDialog, setProfileDialog] = useState<{ open: boolean; tab: ProfileDialogTab }>({
     open: false,
     tab: "profile",
@@ -363,11 +379,13 @@ export function App() {
     if (!profile) return [];
     return NAV_ITEMS.filter(
       (item) =>
-        (item.id === "members"
-          ? canManageMembers
-          : (item.id === "agent" || item.id === "approval"
+        (item.id === "home"
+          ? true
+          : item.id === "members"
+            ? canManageMembers
+            : item.id === "agent" || item.id === "approval"
               ? profile.features.agent
-              : profile.features.rag)) &&
+              : profile.features.rag) &&
         (item.id !== "approval" || canApprove) &&
         (item.id !== "eval" || profile.role === "operator"),
     );
@@ -394,7 +412,8 @@ export function App() {
   }, [visibleNav, location.pathname]);
 
   const isAskRoute = currentNav?.id === "ask";
-  const defaultPath = profile?.features.rag ? "/ask" : "/requests";
+  const isHomeRoute = currentNav?.id === "home";
+  const defaultPath = "/home";
 
   useEffect(() => {
     if (!profile) {
@@ -430,13 +449,22 @@ export function App() {
         },
       });
     }
-    navCommands.push({
-      id: "profile-settings",
-      label: "Hồ sơ & Cài đặt tài khoản",
-      group: "Tài khoản",
-      icon: <UserCog className="h-4 w-4" />,
-      onSelect: () => setProfileDialog({ open: true, tab: "profile" }),
-    });
+    navCommands.push(
+      {
+        id: "open-notifications",
+        label: "Mở trung tâm thông báo",
+        group: "Thao tác nhanh",
+        icon: <Bell className="h-4 w-4" />,
+        onSelect: () => setNotificationsOpen(true),
+      },
+      {
+        id: "profile-settings",
+        label: "Hồ sơ & Cài đặt tài khoản",
+        group: "Tài khoản",
+        icon: <UserCog className="h-4 w-4" />,
+        onSelect: () => setProfileDialog({ open: true, tab: "profile" }),
+      },
+    );
     return navCommands;
   }, [visibleNav, profile, currentNav, navigate]);
 
@@ -826,6 +854,10 @@ export function App() {
             >
               <Search className="h-4 w-4" />
             </Button>
+            <NotificationCenter
+              open={notificationsOpen}
+              onOpenChange={setNotificationsOpen}
+            />
             <ThemeSwitcher mode={themeMode} onChange={selectTheme} />
           </div>
         </header>
@@ -840,7 +872,7 @@ export function App() {
               : "mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6 lg:px-8",
           )}
         >
-          {!isAskRoute && currentNav && (
+          {!isAskRoute && !isHomeRoute && currentNav && (
             <div className="mb-6 space-y-1">
               <h2 className="text-xl font-semibold tracking-tight text-foreground">
                 {currentNav.label}
@@ -862,6 +894,15 @@ export function App() {
               }
             >
               <Routes>
+                <Route
+                  path="/home"
+                  element={
+                    <HomePage
+                      profile={profile}
+                      onOpenNotifications={() => setNotificationsOpen(true)}
+                    />
+                  }
+                />
                 {profile.features.rag && (
                   <>
                     <Route path="/ask" element={<AskWorkspace resetSignal={askResetSignal} />} />
@@ -876,7 +917,9 @@ export function App() {
                   <>
                     <Route path="/requests" element={<AgentPage profile={profile} />} />
                     <Route path="/requests/:runId" element={<AgentPage profile={profile} />} />
-                    {canApprove && <Route path="/approvals" element={<ApprovalsPage />} />}
+                    {canApprove && (
+                      <Route path="/approvals" element={<ApprovalsPage profile={profile} />} />
+                    )}
                   </>
                 )}
                 {canManageMembers && (
@@ -891,6 +934,8 @@ export function App() {
           </ErrorBoundary>
         </main>
       </div>
+
+      <BackgroundJobsTray />
 
       <CommandMenu
         open={cmdOpen}

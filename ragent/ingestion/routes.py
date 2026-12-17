@@ -22,6 +22,7 @@ from ragent.ingestion.persistence import (
 )
 from ragent.jobs import enqueue
 from ragent.models import Document, DocumentGrant, DocumentTag, DocumentVersion, Job, Member, SourceDocument, utc_time
+from ragent.notifications import notify_document_shared
 from ragent.security import permitted_versions, readable_documents
 
 
@@ -451,8 +452,20 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         }
         for pair in current.keys() - target:
             db.delete(current[pair])
-        for kind, grantee in target - current.keys():
+        added_pairs = target - current.keys()
+        for kind, grantee in added_pairs:
             db.add(DocumentGrant(document_id=doc.id, kind=kind, grantee=grantee))
+        added_members = {grantee for kind, grantee in added_pairs if kind == "member"}
+        added_depts = {grantee for kind, grantee in added_pairs if kind == "department"}
+        if added_members or added_depts:
+            notify_document_shared(
+                db,
+                doc,
+                member.id,
+                member.display_name or member.subject,
+                added_member_ids=added_members,
+                added_departments=added_depts,
+            )
         db.commit()
         return document_status(db, doc, member)
 
