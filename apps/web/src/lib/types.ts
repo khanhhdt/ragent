@@ -98,6 +98,7 @@ export type FeedbackReport = {
 export type ConversationSummary = {
   id: string;
   title: string;
+  pinned?: boolean;
   message_count: number;
   updated_at: string;
 };
@@ -150,6 +151,7 @@ export type DocumentRow = {
   active_version_id: string | null;
   latest_version_id?: string | null;
   can_manage: boolean;
+  bookmarked?: boolean;
   media_type?: string | null;
   source_id?: string | null;
   category?: string | null;
@@ -167,6 +169,7 @@ export type DocumentSummary = {
   processing: number;
   queued: number;
   failed: number;
+  bookmarked?: number;
 };
 
 export type DocumentVersionRow = {

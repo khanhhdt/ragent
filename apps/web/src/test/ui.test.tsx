@@ -7,7 +7,10 @@ import { CommandMenu } from "@/components/command-menu";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { MarkdownContent } from "@/components/markdown";
 import { NotificationCenter } from "@/components/notification-center";
+import { OnboardingDialog } from "@/components/onboarding-dialog";
 import { ProfileDialog } from "@/components/profile-dialog";
+import { ShortcutsDialog } from "@/components/shortcuts-dialog";
+import { SupportFeedbackDialog } from "@/components/support-feedback-dialog";
 import { ToastProvider } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApprovalsPage } from "@/features/approvals/ApprovalsPage";
@@ -574,5 +577,110 @@ describe("NotificationCenter, BackgroundJobsTray & HomePage", () => {
     });
     expect(screen.getByText("Quy định làm việc từ xa")).toBeInTheDocument();
     expect(screen.getByText("14")).toBeInTheDocument();
+  });
+});
+
+describe("Group 2 Productivity UX (Pin/Rename, Shortcuts, Onboarding, Support)", () => {
+  it("groups pinned conversations first and supports inline rename & pin toggle", async () => {
+    const onTogglePin = vi.fn();
+    const onRename = vi.fn();
+    const items: ConversationSummary[] = [
+      {
+        id: "c-1",
+        title: "Chính sách WFH",
+        pinned: true,
+        message_count: 4,
+        updated_at: new Date().toISOString(),
+      },
+      {
+        id: "c-2",
+        title: "Hỏi quy trình hoàn ứng",
+        pinned: false,
+        message_count: 2,
+        updated_at: new Date().toISOString(),
+      },
+    ];
+
+    renderWithProviders(
+      <HistoryPanel
+        conversations={items}
+        activeConversationId="c-1"
+        search=""
+        onSearchChange={vi.fn()}
+        loading={false}
+        onNew={vi.fn()}
+        onSelect={vi.fn()}
+        onTogglePin={onTogglePin}
+        onRename={onRename}
+        onRequestDelete={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Đã ghim")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Bỏ ghim hội thoại Chính sách WFH/i }));
+    expect(onTogglePin).toHaveBeenCalledWith(items[0]);
+
+    fireEvent.click(screen.getByRole("button", { name: /Đổi tên hội thoại Chính sách WFH/i }));
+    const input = screen.getByLabelText("Đổi tên hội thoại");
+    fireEvent.change(input, { target: { value: "Quy định WFH 2026" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu tên hội thoại" }));
+    await waitFor(() => {
+      expect(onRename).toHaveBeenCalledWith(items[0], "Quy định WFH 2026");
+    });
+  });
+
+  it("renders ShortcutsDialog and OnboardingDialog cleanly", () => {
+    const profile: Profile = {
+      id: "m-alice",
+      tenant_id: "t-alpha",
+      role: "employee",
+      department: "ops",
+      display_name: "Alice",
+      model: "fake",
+      features: { rag: true, agent: true },
+    };
+
+    renderWithProviders(
+      <>
+        <ShortcutsDialog open onClose={vi.fn()} />
+        <OnboardingDialog
+          open
+          profile={profile}
+          onClose={vi.fn()}
+          onNavigate={vi.fn()}
+          onOpenProfile={vi.fn()}
+        />
+      </>,
+    );
+
+    expect(screen.getByText("Bảng phím tắt")).toBeInTheDocument();
+    expect(screen.getByText(/Chào mừng Alice đến với Ragent!/i)).toBeInTheDocument();
+  });
+
+  it("submits SupportFeedbackDialog to POST /v1/support/feedback", async () => {
+    vi.mocked(api).mockResolvedValue({ id: "fb-12345678", kind: "bug", status: "open" });
+    const onClose = vi.fn();
+
+    renderWithProviders(<SupportFeedbackDialog open pagePath="/docs" onClose={onClose} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Báo lỗi/i }));
+    fireEvent.change(screen.getByLabelText(/Tiêu đề ngắn gọn/i), {
+      target: { value: "Lỗi tải trước PDF" },
+    });
+    fireEvent.change(screen.getByLabelText(/Mô tả chi tiết/i), {
+      target: { value: "File PDF scan trên 10MB tải hơi chậm." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Gửi phản hồi/i }));
+
+    await waitFor(() => {
+      expect(vi.mocked(api)).toHaveBeenCalledWith(
+        "/v1/support/feedback",
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining("Lỗi tải trước PDF"),
+        }),
+      );
+      expect(onClose).toHaveBeenCalled();
+    });
   });
 });

@@ -15,8 +15,9 @@ export const queryKeys = {
   profile: ["profile"] as const,
   approvals: (status: "pending" | "decided") => ["approvals", status] as const,
   conversations: ["conversations"] as const,
+  conversationsSearch: (q: string) => ["conversations", q] as const,
   conversation: (id: string) => ["conversation", id] as const,
-  documents: (params: { offset: number; q: string; status: string }) =>
+  documents: (params: { offset: number; q: string; status: string; bookmarked?: boolean }) =>
     ["documents", params] as const,
   documentsAll: ["documents"] as const,
   documentsSummary: ["documents", "summary"] as const,

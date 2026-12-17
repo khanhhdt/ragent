@@ -12,6 +12,7 @@ from ragent.contracts import (
     ChatRequest,
     ChatResponse,
     ChatResult,
+    ConversationUpdateRequest,
     EvaluationRequest,
     FeedbackRequest,
     FeedbackResponse,
@@ -207,16 +208,18 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         )
 
     @router.get("/v1/conversations")
-    def list_conversations(db: DB, member: Actor, limit: int = 50):
+    def list_conversations(db: DB, member: Actor, limit: int = 50, q: str | None = None):
         page_limit = min(100, max(1, limit))
-        conv_ids = list(db.scalars(
-            select(Conversation.id).where(
+        convs = list(db.scalars(
+            select(Conversation).where(
                 Conversation.tenant_id == member.tenant_id,
                 Conversation.member_id == member.id,
             )
         ))
-        if not conv_ids:
+        if not convs:
             return []
+        conv_map = {c.id: c for c in convs}
+        conv_ids = list(conv_map.keys())
         messages = list(db.scalars(
             select(Message)
             .where(Message.conversation_id.in_(conv_ids))
@@ -230,21 +233,68 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         for msg in messages:
             if set(msg.source_versions).issubset(allowed):
                 by_conv.setdefault(msg.conversation_id, []).append(msg)
+        needle = q.strip().casefold() if q and q.strip() else None
         summaries = []
         for conv_id, visible in by_conv.items():
+            conv = conv_map[conv_id]
             first = visible[0]
             last = visible[-1]
-            title = " ".join(first.question.split())
-            if len(title) > 120:
-                title = title[:117] + "..."
+            if conv.title and conv.title.strip():
+                title = conv.title.strip()
+            else:
+                title = " ".join(first.question.split())
+                if len(title) > 120:
+                    title = title[:117] + "..."
+            if needle:
+                in_title = needle in title.casefold()
+                in_messages = any(
+                    needle in (m.question or "").casefold()
+                    or needle in str((m.response or {}).get("answer", "")).casefold()
+                    for m in visible
+                )
+                if not in_title and not in_messages:
+                    continue
             summaries.append({
                 "id": conv_id,
                 "title": title,
+                "pinned": bool(conv.pinned),
                 "message_count": len(visible),
                 "updated_at": utc_time(last.created_at).isoformat(),
             })
-        summaries.sort(key=lambda item: (item["updated_at"], item["id"]), reverse=True)
+        summaries.sort(
+            key=lambda item: (1 if item["pinned"] else 0, item["updated_at"], item["id"]),
+            reverse=True,
+        )
         return summaries[:page_limit]
+
+    @router.patch("/v1/conversations/{conversation_id}")
+    def update_conversation(
+        conversation_id: UUID,
+        payload: ConversationUpdateRequest,
+        db: DB,
+        member: Actor,
+    ):
+        stream = conversation(db, member, conversation_id)
+        if "title" in payload.model_fields_set:
+            stream.title = payload.title
+        if payload.pinned is not None:
+            stream.pinned = payload.pinned
+            stream.pinned_at = utcnow() if payload.pinned else None
+        db.commit()
+        first_msg = db.scalar(
+            select(Message)
+            .where(Message.conversation_id == stream.id)
+            .order_by(Message.created_at.asc(), Message.id.asc())
+            .limit(1)
+        )
+        fallback_title = " ".join((first_msg.question if first_msg else "Hội thoại").split())
+        if len(fallback_title) > 120:
+            fallback_title = fallback_title[:117] + "..."
+        return {
+            "id": stream.id,
+            "title": stream.title or fallback_title,
+            "pinned": bool(stream.pinned),
+        }
 
     def serialize_feedback(fb: MessageFeedback) -> dict:
         return {

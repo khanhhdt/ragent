@@ -423,3 +423,27 @@ class ProfileUpdateRequest(BaseModel):
             cleaned = self.job_title.strip()
             self.job_title = cleaned or None
         return self
+
+
+class ConversationUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, max_length=160)
+    pinned: bool | None = None
+
+    @model_validator(mode="after")
+    def normalize_title(self):
+        if self.title is not None:
+            cleaned = " ".join(self.title.split())
+            self.title = cleaned or None
+        return self
+
+
+SupportFeedbackKind = Literal["bug", "suggestion", "question"]
+
+
+class SupportFeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: SupportFeedbackKind = "suggestion"
+    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=200)]
+    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=4000)]
+    page_path: str | None = Field(default=None, max_length=255)

@@ -7,6 +7,7 @@ import {
   Boxes,
   CalendarClock,
   Check,
+  Download,
   FileCheck2,
   FileText,
   History,
@@ -22,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { api, json, streamChat } from "@/lib/api";
+import { clearDraft, readDraft, writeDraft } from "@/lib/preferences";
 import { queryKeys } from "@/lib/query";
 import type {
   ChatTurn,
@@ -53,37 +55,80 @@ import { SearchResultsView } from "./SearchResultsView";
 import { SourcePreviewPane } from "./SourcePreviewPane";
 import { useStreamSmoother } from "./useStreamSmoother";
 
+type PromptCategory = "all" | "hr" | "finance" | "it" | "legal";
+
 type StarterPrompt = {
   title: string;
   description: string;
   query: string;
+  category: Exclude<PromptCategory, "all">;
   icon: typeof FileCheck2;
 };
+
+const PROMPT_CATEGORIES: { id: PromptCategory; label: string }[] = [
+  { id: "all", label: "Tất cả" },
+  { id: "hr", label: "Nhân sự" },
+  { id: "finance", label: "Tài chính" },
+  { id: "it", label: "IT & Bảo mật" },
+  { id: "legal", label: "Pháp chế & Quy trình" },
+];
 
 const DEFAULT_STARTER_PROMPTS: StarterPrompt[] = [
   {
     title: "Tóm tắt chính sách nội bộ",
     description: "Nắm nhanh quy định, hạn mức và điều kiện áp dụng",
     query: "Tóm tắt các chính sách nội bộ quan trọng đang có hiệu lực trong kho tài liệu.",
+    category: "legal",
     icon: FileCheck2,
   },
   {
     title: "Quy trình thanh toán & hoàn ứng",
     description: "Kiểm tra chứng từ cần thiết và cấp phê duyệt",
     query: "Quy trình đề nghị hoàn ứng chi phí công tác cần những chứng từ và cấp duyệt nào?",
+    category: "finance",
     icon: Receipt,
   },
   {
     title: "Chế độ nghỉ phép & làm việc",
     description: "Tra cứu ngày phép năm và quy định xin nghỉ",
     query: "Chính sách nghỉ phép năm và quy trình đăng ký nghỉ phép hiện hành là gì?",
+    category: "hr",
     icon: CalendarClock,
   },
   {
     title: "Quy định bảo mật & phân quyền",
     description: "Nguyên tắc truy cập hệ thống và dữ liệu nội bộ",
     query: "Các nguyên tắc bảo mật thông tin và cấp quyền truy cập hệ thống nội bộ gồm những gì?",
+    category: "it",
     icon: ShieldCheck,
+  },
+  {
+    title: "Quy trình tiếp nhận nhân sự mới",
+    description: "Danh sách thủ tục, cấp thiết bị và tài khoản onboarding",
+    query: "Quy trình onboarding nhân sự mới gồm những bước và bộ phận phối hợp nào?",
+    category: "hr",
+    icon: FileText,
+  },
+  {
+    title: "Hạn mức duyệt mua sắm & hợp đồng",
+    description: "Ngưỡng chi phí cần duyệt 1 cấp và 2 cấp quản lý",
+    query: "Hạn mức chi phí nào cần quản lý phê duyệt và ngưỡng nào cần trình lên ban giám đốc?",
+    category: "finance",
+    icon: Receipt,
+  },
+  {
+    title: "Xử lý sự cố kỹ thuật & VPN",
+    description: "Hướng dẫn khắc phục lỗi truy cập và gửi yêu cầu IT",
+    query: "Hướng dẫn xử lý sự cố VPN hoặc đăng nhập SSO và cách tạo phiếu hỗ trợ IT?",
+    category: "it",
+    icon: ShieldCheck,
+  },
+  {
+    title: "Rà soát điều khoản hợp đồng",
+    description: "Kiểm tra điều khoản thanh toán, bảo mật NDA và gia hạn",
+    query: "Các lưu ý pháp lý và điều khoản bắt buộc khi ký kết hợp đồng với nhà cung cấp mới là gì?",
+    category: "legal",
+    icon: FileCheck2,
   },
 ];
 
@@ -173,7 +218,8 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
   const toast = useToast();
 
   const [mode, setMode] = useState<"chat" | "search">("chat");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => readDraft("ask-composer"));
+  const [promptCategory, setPromptCategory] = useState<PromptCategory>("all");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState<StreamStatus | null>(null);
@@ -190,6 +236,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
   const [showMobileHistory, setShowMobileHistory] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [historySearch, setHistorySearch] = useState("");
+  const [debouncedHistorySearch, setDebouncedHistorySearch] = useState("");
   const [activeConversationId, setActiveConversationId] = useState<string | null>(
     routeConversationId || null,
   );
@@ -211,9 +258,25 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
 
   const smoother = useStreamSmoother();
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedHistorySearch(historySearch.trim()), 220);
+    return () => clearTimeout(timer);
+  }, [historySearch]);
+
+  useEffect(() => {
+    writeDraft("ask-composer", query);
+  }, [query]);
+
   const { data: conversations = [], isLoading: loadingConversations } = useQuery({
-    queryKey: queryKeys.conversations,
-    queryFn: () => api<ConversationSummary[]>("/v1/conversations"),
+    queryKey: debouncedHistorySearch
+      ? queryKeys.conversationsSearch(debouncedHistorySearch)
+      : queryKeys.conversations,
+    queryFn: () =>
+      api<ConversationSummary[]>(
+        debouncedHistorySearch
+          ? `/v1/conversations?q=${encodeURIComponent(debouncedHistorySearch)}`
+          : "/v1/conversations",
+      ),
   });
 
   const { data: docs = [] } = useQuery({
@@ -307,17 +370,22 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
   const activeFilters = countActiveFilters(filterState);
 
   const starterPrompts = useMemo(() => {
-    if (docs.length === 0) return DEFAULT_STARTER_PROMPTS;
-    return [
-      {
-        title: `Tóm tắt: ${docs[0].title}`,
-        description: "Điểm chính và các quy định quan trọng trong tài liệu gần nhất",
-        query: `Tóm tắt những điểm chính quan trọng trong tài liệu "${docs[0].title}".`,
-        icon: FileText,
-      },
-      ...DEFAULT_STARTER_PROMPTS.slice(1),
-    ];
-  }, [docs]);
+    const base: StarterPrompt[] =
+      docs.length > 0 && promptCategory === "all"
+        ? [
+            {
+              title: `Tóm tắt: ${docs[0].title}`,
+              description: "Điểm chính và các quy định quan trọng trong tài liệu gần nhất",
+              query: `Tóm tắt những điểm chính quan trọng trong tài liệu "${docs[0].title}".`,
+              category: "legal",
+              icon: FileText,
+            },
+            ...DEFAULT_STARTER_PROMPTS.slice(1),
+          ]
+        : DEFAULT_STARTER_PROMPTS;
+    if (promptCategory === "all") return base.slice(0, 4);
+    return base.filter((p) => p.category === promptCategory);
+  }, [docs, promptCategory]);
 
   function startNewConversation() {
     abortRef.current?.abort();
@@ -346,9 +414,8 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
   async function removeConversation(conversationId: string) {
     try {
       await api(`/v1/conversations/${conversationId}`, { method: "DELETE" });
-      queryClient.setQueryData<ConversationSummary[]>(queryKeys.conversations, (prev) =>
-        (prev || []).filter((item) => item.id !== conversationId),
-      );
+      await queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.homeSummary });
       if (activeConversationId === conversationId) {
         startNewConversation();
       }
@@ -357,6 +424,75 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
     } catch (caught) {
       toast.error(errorMessage(caught));
     }
+  }
+
+  async function togglePinConversation(item: ConversationSummary) {
+    try {
+      await api(
+        `/v1/conversations/${item.id}`,
+        json("PATCH", { pinned: !item.pinned }),
+      );
+      await queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.homeSummary });
+      toast.success(item.pinned ? "Đã bỏ ghim hội thoại." : "Đã ghim hội thoại lên đầu.");
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+    }
+  }
+
+  async function renameConversation(item: ConversationSummary, nextTitle: string) {
+    try {
+      await api(
+        `/v1/conversations/${item.id}`,
+        json("PATCH", { title: nextTitle }),
+      );
+      await queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.homeSummary });
+      toast.success("Đã đổi tên hội thoại.");
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+    }
+  }
+
+  function exportConversationMarkdown() {
+    if (turns.length === 0) return;
+    const activeConv = conversations.find((c) => c.id === activeConversationId);
+    const title = activeConv?.title || turns[0]?.question.slice(0, 80) || "Hoi-thoai-Ragent";
+    const lines: string[] = [
+      `# ${title}`,
+      "",
+      `> Xuất từ Ragent vào lúc ${new Date().toLocaleString("vi-VN")}`,
+      "",
+    ];
+    turns.forEach((turn, idx) => {
+      lines.push(`## Câu hỏi ${idx + 1}`, "", turn.question, "", "### Trả lời", "", turn.response.answer, "");
+      if (turn.response.citations.length > 0) {
+        lines.push("**Nguồn trích dẫn:**", "");
+        turn.response.citations.forEach((c, cIdx) => {
+          const meta = sourceMeta(c.page, c.page_end, c.headings);
+          lines.push(`- [${cIdx + 1}] **${c.title}**${meta ? ` (${meta})` : ""}: "${c.quote}"`);
+        });
+        lines.push("");
+      }
+      lines.push("---", "");
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const slug = title
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
+    link.href = url;
+    link.download = `${slug || "ragent-conversation"}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toast.success("Đã tải xuống tệp Markdown kèm trích dẫn.");
   }
 
   function stopStreaming() {
@@ -400,6 +536,7 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
   async function runQuery(text: string, overrideFilters?: FilterState) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
+    clearDraft("ask-composer");
     setBusy(true);
     setError("");
     setLastQuery(trimmed);
@@ -639,6 +776,8 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
             loading={loadingConversations || loadingConversation}
             onNew={startNewConversation}
             onSelect={openConversation}
+            onTogglePin={(item) => void togglePinConversation(item)}
+            onRename={renameConversation}
             onRequestDelete={setDeleteConvTarget}
           />
         </aside>
@@ -705,6 +844,19 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
           </div>
 
           <div className="flex items-center gap-1.5">
+            {mode === "chat" && turns.length > 0 && (
+              <SimpleTooltip label="Xuất toàn bộ hội thoại & nguồn ra tệp Markdown">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 gap-1.5 px-2.5 text-xs"
+                  onClick={exportConversationMarkdown}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Xuất .md</span>
+                </Button>
+              </SimpleTooltip>
+            )}
             {(turns.length > 0 || hits !== null || activeConversationId) && (
               <Button
                 variant="ghost"
@@ -748,7 +900,34 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
                   Đặt câu hỏi về kho tài liệu nội bộ bạn được phép đọc. Mọi câu trả lời đều kèm trích dẫn đối chiếu từng trang.
                 </p>
 
-                <div className="mt-7 grid w-full max-w-2xl gap-2.5 text-left sm:grid-cols-2">
+                <div
+                  className="mt-5 flex flex-wrap items-center justify-center gap-1.5"
+                  role="tablist"
+                  aria-label="Mẫu câu hỏi theo phòng ban"
+                >
+                  {PROMPT_CATEGORIES.map((cat) => {
+                    const active = promptCategory === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setPromptCategory(cat.id)}
+                        className={cn(
+                          "cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                          active
+                            ? "border-primary bg-primary-soft text-primary-soft-foreground"
+                            : "border-border bg-card text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                        )}
+                      >
+                        {cat.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-4 grid w-full max-w-2xl gap-2.5 text-left sm:grid-cols-2">
                   {starterPrompts.map((sample) => {
                     const Icon = sample.icon;
                     return (
@@ -1100,6 +1279,8 @@ export function AskWorkspace({ resetSignal }: { resetSignal?: number }) {
             inSheet
             onNew={startNewConversation}
             onSelect={openConversation}
+            onTogglePin={(item) => void togglePinConversation(item)}
+            onRename={renameConversation}
             onRequestDelete={setDeleteConvTarget}
           />
         </Sheet>

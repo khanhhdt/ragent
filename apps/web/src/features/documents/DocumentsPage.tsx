@@ -55,6 +55,7 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
 
   const [sheetDoc, setSheetDoc] = useState<ActiveDocSheet>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocumentRow | null>(null);
@@ -91,7 +92,12 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
   const hasPendingIngest = summary.queued > 0 || summary.processing > 0;
 
   const docsQuery = useQuery({
-    queryKey: queryKeys.documents({ offset, q: debouncedSearch, status: statusFilter }),
+    queryKey: queryKeys.documents({
+      offset,
+      q: debouncedSearch,
+      status: statusFilter,
+      bookmarked: bookmarkedOnly,
+    }),
     queryFn: async () => {
       const params = new URLSearchParams({
         offset: String(offset),
@@ -99,6 +105,7 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
       });
       if (debouncedSearch) params.set("q", debouncedSearch);
       if (statusFilter && statusFilter !== "all") params.set("status", statusFilter);
+      if (bookmarkedOnly) params.set("bookmarked", "true");
       const { data, headers } = await apiWithHeaders<DocumentRow[]>(
         `/v1/documents?${params.toString()}`,
       );
@@ -126,9 +133,24 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
   async function invalidateDocuments() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.documentsAll }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.documentsSummary }),
       queryClient.invalidateQueries({ queryKey: queryKeys.backgroundJobs }),
       queryClient.invalidateQueries({ queryKey: queryKeys.homeSummary }),
     ]);
+  }
+
+  async function toggleBookmark(doc: DocumentRow) {
+    try {
+      await api(`/v1/documents/${doc.id}/bookmark`, {
+        method: doc.bookmarked ? "DELETE" : "POST",
+      });
+      await invalidateDocuments();
+      toast.success(
+        doc.bookmarked ? `Đã bỏ đánh dấu "${doc.title}".` : `Đã đánh dấu "${doc.title}".`,
+      );
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+    }
   }
 
   async function runAction(task: () => Promise<void>) {
@@ -537,7 +559,9 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
         busy={busy}
         searchTerm={searchTerm}
         statusFilter={statusFilter}
-        hasActiveSearch={hasActiveSearch}
+        bookmarkedOnly={bookmarkedOnly}
+        bookmarkedCount={summary.bookmarked ?? 0}
+        hasActiveSearch={hasActiveSearch || bookmarkedOnly}
         selectedIds={selectedIds}
         showToolbarUpload={!showFullUploadCard}
         onUploadFiles={(files) => void uploadBatch(files)}
@@ -546,6 +570,11 @@ export function DocumentsPage({ currentMemberId }: { currentMemberId?: string })
           setStatusFilter(val);
           setOffset(0);
         }}
+        onToggleBookmarkedOnly={() => {
+          setBookmarkedOnly((prev) => !prev);
+          setOffset(0);
+        }}
+        onToggleBookmark={(doc) => void toggleBookmark(doc)}
         onRefresh={() => void handleRefresh()}
         onOffsetChange={setOffset}
         onSelectedIdsChange={setSelectedIds}

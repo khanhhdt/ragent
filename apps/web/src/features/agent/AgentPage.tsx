@@ -20,6 +20,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { api, json } from "@/lib/api";
+import { clearDraft, readDraft, writeDraft } from "@/lib/preferences";
 import { queryKeys } from "@/lib/query";
 import type {
   AttachmentItem,
@@ -101,7 +102,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [selected, setSelected] = useState("");
-  const [request, setRequest] = useState("");
+  const [request, setRequest] = useState(() => readDraft("agent-request"));
   const [routeHint, setRouteHint] = useState<WorkflowRouteSuggestion | null>(null);
   const [routing, setRouting] = useState(false);
   const [statusTab, setStatusTab] = useState<StatusTabId>("all");
@@ -127,6 +128,10 @@ export function AgentPage({ profile }: { profile?: Profile }) {
       setSelected(workflows[0].id);
     }
   }, [workflows, selected]);
+
+  useEffect(() => {
+    writeDraft("agent-request", request);
+  }, [request]);
 
   const { data: catalog = [] } = useQuery({
     queryKey: queryKeys.agentCatalog,
@@ -256,6 +261,7 @@ export function AgentPage({ profile }: { profile?: Profile }) {
         headers: { "Idempotency-Key": idempotencyKey },
       });
       setRequest("");
+      clearDraft("agent-request");
       setRouteHint(null);
       setCreateOpen(false);
       if (statusTab === "reconciliation") setStatusTab("all");

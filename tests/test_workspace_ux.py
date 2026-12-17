@@ -147,3 +147,124 @@ def test_home_summary_endpoint(env):
     assert isinstance(data["recent_documents"], list)
     assert isinstance(data["recent_conversations"], list)
     assert isinstance(data["active_delegations"], list)
+
+
+def test_conversation_rename_pin_and_search(env):
+    from ragent.models import Conversation, Message
+
+    alice_headers = env.auth("alice")
+    alice_me = env.client.get("/v1/me", headers=alice_headers).json()
+
+    # Seed two conversations for Alice
+    with env.services.sessions.begin() as db:
+        c1 = Conversation(tenant_id=alice_me["tenant_id"], member_id=alice_me["id"])
+        c2 = Conversation(tenant_id=alice_me["tenant_id"], member_id=alice_me["id"])
+        db.add_all([c1, c2])
+        db.flush()
+        db.add(
+            Message(
+                conversation_id=c1.id,
+                question="Chính sách làm việc từ xa là gì?",
+                response={"answer": "Cho phép làm việc từ xa tối đa 2 ngày mỗi tuần.", "citations": [], "status": "ok"},
+                source_versions=[],
+            )
+        )
+        db.add(
+            Message(
+                conversation_id=c2.id,
+                question="Quy trình hoàn ứng công tác?",
+                response={"answer": "Gửi hóa đơn VAT trong vòng 7 ngày.", "citations": [], "status": "ok"},
+                source_versions=[],
+            )
+        )
+        c1_id, c2_id = c1.id, c2.id
+
+    # Rename & pin c1
+    upd = env.client.patch(
+        f"/v1/conversations/{c1_id}",
+        headers=alice_headers,
+        json={"title": "Quy định WFH 2026", "pinned": True},
+    )
+    assert upd.status_code == 200, upd.text
+    assert upd.json() == {"id": c1_id, "title": "Quy định WFH 2026", "pinned": True}
+
+    # Pinned conversation sorts first
+    listed = env.client.get("/v1/conversations", headers=alice_headers).json()
+    assert listed[0]["id"] == c1_id
+    assert listed[0]["pinned"] is True
+    assert listed[0]["title"] == "Quy định WFH 2026"
+
+    # Search inside message answer content ("hóa đơn VAT") finds c2
+    searched = env.client.get("/v1/conversations?q=hóa+đơn+VAT", headers=alice_headers).json()
+    assert len(searched) == 1
+    assert searched[0]["id"] == c2_id
+
+    # Other tenant cannot rename Alice's conversation
+    bob_upd = env.client.patch(
+        f"/v1/conversations/{c1_id}",
+        headers=env.auth("bob"),
+        json={"title": "Hacked"},
+    )
+    assert bob_upd.status_code == 404
+
+
+def test_document_bookmarks_and_support_feedback(env):
+    alice_headers = env.auth("alice")
+    admin_headers = env.auth("admin")
+
+    # Upload a doc as Alice
+    upload = env.client.post(
+        "/v1/documents",
+        headers=alice_headers,
+        files={"file": ("handbook.txt", b"Company onboarding handbook.", "text/plain")},
+    )
+    assert upload.status_code == 202
+    doc_id = upload.json()["id"]
+
+    # Bookmark document
+    bm = env.client.post(f"/v1/documents/{doc_id}/bookmark", headers=alice_headers)
+    assert bm.status_code == 200
+    assert bm.json()["bookmarked"] is True
+
+    # Filter bookmarked documents returns it and summary counts it
+    docs_bm = env.client.get("/v1/documents?bookmarked=true", headers=alice_headers).json()
+    assert len(docs_bm) == 1
+    assert docs_bm[0]["id"] == doc_id
+    assert docs_bm[0]["bookmarked"] is True
+
+    summary = env.client.get("/v1/documents/summary", headers=alice_headers).json()
+    assert summary["bookmarked"] == 1
+
+    # Bob (other tenant) cannot bookmark Alice's doc
+    bob_bm = env.client.post(f"/v1/documents/{doc_id}/bookmark", headers=env.auth("bob"))
+    assert bob_bm.status_code == 404
+
+    # Remove bookmark
+    unbm = env.client.delete(f"/v1/documents/{doc_id}/bookmark", headers=alice_headers)
+    assert unbm.status_code == 200
+    assert unbm.json()["bookmarked"] is False
+    assert env.client.get("/v1/documents?bookmarked=true", headers=alice_headers).json() == []
+
+    # Support feedback submission creates ticket & notifies tenant admin
+    fb = env.client.post(
+        "/v1/support/feedback",
+        headers=alice_headers,
+        json={
+            "kind": "suggestion",
+            "subject": "Thêm bộ lọc theo phòng ban",
+            "description": "Đề xuất bổ sung bộ lọc nhanh theo phòng ban trong thư viện tài liệu.",
+            "page_path": "/docs",
+        },
+    )
+    assert fb.status_code == 201, fb.text
+    fb_data = fb.json()
+    assert fb_data["kind"] == "suggestion"
+    assert fb_data["status"] == "open"
+
+    # Admin receives notification about feedback
+    admin_notifs = env.client.get("/v1/notifications", headers=admin_headers).json()
+    assert any(n["kind"] == "support_feedback" for n in admin_notifs["items"])
+
+    # Alice can view her own submitted feedback
+    my_fb = env.client.get("/v1/support/feedback", headers=alice_headers).json()
+    assert any(item["id"] == fb_data["id"] for item in my_fb)

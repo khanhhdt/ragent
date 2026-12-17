@@ -8,4 +8,7 @@
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", "#09090c");
   }
+  if (localStorage.getItem("ragent-density") === "compact") {
+    document.documentElement.dataset.density = "compact";
+  }
 })();

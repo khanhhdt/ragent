@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { api, json } from "@/lib/api";
+import { readJsonDraft, writeJsonDraft } from "@/lib/preferences";
 import { queryKeys } from "@/lib/query";
 import type { ApprovalDelegationItem, Profile, Run } from "@/lib/types";
 import { cn, errorMessage, formatWorkflow } from "@/lib/utils";
@@ -63,7 +64,9 @@ export function ApprovalsPage({ profile }: { profile: Profile }) {
 
   const [tab, setTab] = useState<ApprovalTab>("pending");
   const [selectedId, setSelectedId] = useState<string>("");
-  const [comments, setComments] = useState<Record<string, string>>({});
+  const [comments, setComments] = useState<Record<string, string>>(() =>
+    readJsonDraft<Record<string, string>>("approval-comments", {}),
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -78,6 +81,10 @@ export function ApprovalsPage({ profile }: { profile: Profile }) {
     const timer = setInterval(() => setNowTick(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    writeJsonDraft("approval-comments", comments);
+  }, [comments]);
 
   const approvalStatus = tab === "decided" ? "decided" : "pending";
 

@@ -9,12 +9,15 @@ import {
   ChevronsUpDown,
   FileSearch,
   FlaskConical,
+  HelpCircle,
   KeyRound,
+  Keyboard,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu,
   MessageSquare,
+  MessageSquarePlus,
   Monitor,
   Moon,
   PanelLeftClose,
@@ -22,6 +25,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Sparkles,
   Sun,
   UserCog,
   Users,
@@ -35,14 +39,29 @@ import {
   logoutSession,
   subscribeSessionExpired,
 } from "@/lib/api";
+import {
+  applyDensity,
+  hasSeenOnboarding,
+  markOnboardingSeen,
+  readDefaultRoute,
+  readDensity,
+  saveDefaultRoute,
+  saveDensity,
+  type DefaultRoute,
+  type DensityMode,
+} from "@/lib/preferences";
 import { queryKeys } from "@/lib/query";
 import type { Profile, Tab } from "@/lib/types";
 import { cn, errorMessage, formatRole } from "@/lib/utils";
 import { BackgroundJobsTray } from "@/components/background-jobs-tray";
 import { CommandMenu, type CommandItem, type ThemeMode } from "@/components/command-menu";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { NetworkStatusBanner } from "@/components/network-banner";
 import { NotificationCenter } from "@/components/notification-center";
+import { OnboardingDialog } from "@/components/onboarding-dialog";
 import { ProfileDialog, type ProfileDialogTab } from "@/components/profile-dialog";
+import { ShortcutsDialog } from "@/components/shortcuts-dialog";
+import { SupportFeedbackDialog } from "@/components/support-feedback-dialog";
 import { UserAvatar } from "@/components/user-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -281,12 +300,17 @@ export function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
   const [profileDialog, setProfileDialog] = useState<{ open: boolean; tab: ProfileDialogTab }>({
     open: false,
     tab: "profile",
   });
   const [askResetSignal, setAskResetSignal] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>(readInitialTheme);
+  const [densityMode, setDensityMode] = useState<DensityMode>(readDensity);
+  const [defaultRoute, setDefaultRoute] = useState<DefaultRoute>(readDefaultRoute);
 
   const isMac = useMemo(
     () =>
@@ -300,6 +324,31 @@ export function App() {
     localStorage.setItem(THEME_STORAGE_KEY, next);
     applyTheme(next);
   }, []);
+
+  const selectDensity = useCallback((next: DensityMode) => {
+    setDensityMode(next);
+    saveDensity(next);
+  }, []);
+
+  const selectDefaultRoute = useCallback((next: DefaultRoute) => {
+    setDefaultRoute(next);
+    saveDefaultRoute(next);
+  }, []);
+
+  useEffect(() => {
+    applyDensity(densityMode);
+  }, [densityMode]);
+
+  useEffect(() => {
+    if (profile && !hasSeenOnboarding(profile.id)) {
+      setOnboardingOpen(true);
+    }
+  }, [profile]);
+
+  const closeOnboarding = useCallback(() => {
+    if (profile) markOnboardingSeen(profile.id);
+    setOnboardingOpen(false);
+  }, [profile]);
 
   useEffect(() => {
     applyTheme(themeMode);
@@ -369,6 +418,21 @@ export function App() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setCmdOpen((prev) => !prev);
+        return;
+      }
+      if (event.key === "?" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const target = event.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        event.preventDefault();
+        setShortcutsOpen((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -413,7 +477,12 @@ export function App() {
 
   const isAskRoute = currentNav?.id === "ask";
   const isHomeRoute = currentNav?.id === "home";
-  const defaultPath = "/home";
+  const defaultPath = useMemo(() => {
+    if (defaultRoute === "/ask" && profile?.features.rag) return "/ask";
+    if (defaultRoute === "/docs" && profile?.features.rag) return "/docs";
+    if (defaultRoute === "/requests" && profile?.features.agent) return "/requests";
+    return "/home";
+  }, [defaultRoute, profile]);
 
   useEffect(() => {
     if (!profile) {
@@ -456,6 +525,27 @@ export function App() {
         group: "Thao tác nhanh",
         icon: <Bell className="h-4 w-4" />,
         onSelect: () => setNotificationsOpen(true),
+      },
+      {
+        id: "open-shortcuts",
+        label: "Xem bảng phím tắt (?)",
+        group: "Trợ giúp",
+        icon: <Keyboard className="h-4 w-4" />,
+        onSelect: () => setShortcutsOpen(true),
+      },
+      {
+        id: "open-onboarding",
+        label: "Xem lại hướng dẫn người mới",
+        group: "Trợ giúp",
+        icon: <Sparkles className="h-4 w-4" />,
+        onSelect: () => setOnboardingOpen(true),
+      },
+      {
+        id: "open-support",
+        label: "Góp ý & Báo lỗi nhanh",
+        group: "Trợ giúp",
+        icon: <MessageSquarePlus className="h-4 w-4" />,
+        onSelect: () => setSupportOpen(true),
       },
       {
         id: "profile-settings",
@@ -858,9 +948,41 @@ export function App() {
               open={notificationsOpen}
               onOpenChange={setNotificationsOpen}
             />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-9 w-9"
+                  aria-label="Trợ giúp, phím tắt và góp ý"
+                  title="Trợ giúp & Phím tắt (?)"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuLabel>Trợ giúp &amp; Phản hồi</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setShortcutsOpen(true)}>
+                  <Keyboard className="h-3.5 w-3.5 text-muted-foreground" />
+                  Bảng phím tắt (?)
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setOnboardingOpen(true)}>
+                  <Sparkles className="h-3.5 w-3.5 text-muted-foreground" />
+                  Hướng dẫn người mới
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setSupportOpen(true)}>
+                  <MessageSquarePlus className="h-3.5 w-3.5 text-muted-foreground" />
+                  Góp ý &amp; Báo lỗi
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <ThemeSwitcher mode={themeMode} onChange={selectTheme} />
           </div>
         </header>
+
+        <NetworkStatusBanner />
 
         <main
           id="main-content"
@@ -954,7 +1076,33 @@ export function App() {
         email={email}
         themeMode={themeMode}
         onSelectTheme={selectTheme}
+        densityMode={densityMode}
+        onSelectDensity={selectDensity}
+        defaultRoute={defaultRoute}
+        onSelectDefaultRoute={selectDefaultRoute}
+        onOpenOnboarding={() => setOnboardingOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onProfileChange={setProfile}
+      />
+
+      <OnboardingDialog
+        open={onboardingOpen}
+        profile={profile}
+        onClose={closeOnboarding}
+        onNavigate={(path) => void navigate(path)}
+        onOpenProfile={() => setProfileDialog({ open: true, tab: "profile" })}
+      />
+
+      <ShortcutsDialog
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        isMac={isMac}
+      />
+
+      <SupportFeedbackDialog
+        open={supportOpen}
+        pagePath={location.pathname}
+        onClose={() => setSupportOpen(false)}
       />
     </div>
   );

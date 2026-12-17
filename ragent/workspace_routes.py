@@ -1,27 +1,30 @@
 from datetime import timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
-from sqlalchemy import desc, func, or_, select, update
+from fastapi import APIRouter, HTTPException, Request
+from sqlalchemy import delete, desc, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from ragent.agent.workflows import approver_roles, has_active_delegation, may_review
+from ragent.contracts import SupportFeedbackRequest
 from ragent.models import (
     AgentRun,
     Approval,
     ApprovalDelegation,
     Conversation,
     Document,
+    DocumentBookmark,
     DocumentVersion,
     EvaluationRun,
     Job,
     Member,
     Message,
+    SupportFeedback,
     UserNotification,
     utc_time,
     utcnow,
 )
-from ragent.notifications import WORKFLOW_LABELS
+from ragent.notifications import WORKFLOW_LABELS, create_user_notification
 from ragent.security import readable_documents
 
 
@@ -470,16 +473,28 @@ def create_router(settings, services, DB, Actor) -> APIRouter:
                 .limit(5)
             )
             stat_rows = list(db.execute(convo_stats))
+            convo_ids = [cid for cid, _, _ in stat_rows]
+            convo_map = (
+                {
+                    c.id: c
+                    for c in db.scalars(select(Conversation).where(Conversation.id.in_(convo_ids)))
+                }
+                if convo_ids
+                else {}
+            )
             for cid, last_at, msg_count in stat_rows:
+                conv = convo_map.get(cid)
                 first_msg = db.scalar(
                     select(Message)
                     .where(Message.conversation_id == cid)
                     .order_by(Message.created_at.asc(), Message.id.asc())
                     .limit(1)
                 )
+                custom_title = conv.title.strip() if conv and conv.title else None
                 recent_conversations.append({
                     "id": cid,
-                    "title": _truncate(first_msg.question if first_msg else "Hội thoại", 95),
+                    "title": custom_title or _truncate(first_msg.question if first_msg else "Hội thoại", 95),
+                    "pinned": bool(conv.pinned) if conv else False,
                     "message_count": int(msg_count or 0),
                     "updated_at": utc_time(last_at),
                 })
@@ -561,5 +576,119 @@ def create_router(settings, services, DB, Actor) -> APIRouter:
             "recent_conversations": recent_conversations,
             "active_delegations": delegation_items,
         }
+
+    @router.post("/v1/documents/{doc_id}/bookmark")
+    def add_document_bookmark(doc_id: UUID, db: DB, member: Actor):
+        doc = db.scalar(select(Document).where(Document.id == str(doc_id), *readable_documents(member)))
+        if not doc:
+            raise HTTPException(404, "Document not found")
+        existing = db.scalar(
+            select(DocumentBookmark).where(
+                DocumentBookmark.member_id == member.id,
+                DocumentBookmark.document_id == doc.id,
+            )
+        )
+        if not existing:
+            db.add(
+                DocumentBookmark(
+                    tenant_id=member.tenant_id,
+                    member_id=member.id,
+                    document_id=doc.id,
+                )
+            )
+            db.commit()
+        return {"document_id": doc.id, "bookmarked": True}
+
+    @router.delete("/v1/documents/{doc_id}/bookmark")
+    def remove_document_bookmark(doc_id: UUID, db: DB, member: Actor):
+        db.execute(
+            delete(DocumentBookmark).where(
+                DocumentBookmark.tenant_id == member.tenant_id,
+                DocumentBookmark.member_id == member.id,
+                DocumentBookmark.document_id == str(doc_id),
+            )
+        )
+        db.commit()
+        return {"document_id": str(doc_id), "bookmarked": False}
+
+    @router.post("/v1/support/feedback", status_code=201)
+    def submit_support_feedback(
+        payload: SupportFeedbackRequest,
+        request: Request,
+        db: DB,
+        member: Actor,
+    ):
+        user_agent = (request.headers.get("user-agent") or "")[:300] or None
+        row = SupportFeedback(
+            tenant_id=member.tenant_id,
+            member_id=member.id,
+            kind=payload.kind,
+            subject=payload.subject,
+            description=payload.description,
+            page_path=payload.page_path.strip()[:255] if payload.page_path and payload.page_path.strip() else None,
+            user_agent=user_agent,
+            status="open",
+        )
+        db.add(row)
+        db.flush()
+
+        # Notify tenant admins (excluding submitter)
+        admin_ids = list(
+            db.scalars(
+                select(Member.id).where(
+                    Member.tenant_id == member.tenant_id,
+                    Member.active.is_(True),
+                    Member.role == "admin",
+                    Member.id != member.id,
+                )
+            )
+        )
+        kind_label = {"bug": "Báo lỗi", "suggestion": "Góp ý", "question": "Hỗ trợ"}.get(
+            payload.kind, "Phản hồi"
+        )
+        sender_name = member.display_name or member.subject
+        for admin_id in admin_ids:
+            create_user_notification(
+                db,
+                tenant_id=member.tenant_id,
+                member_id=admin_id,
+                kind="support_feedback",
+                title=f"[{kind_label}] {_truncate(payload.subject, 120)}",
+                body=f"{sender_name}: {_truncate(payload.description, 160)}",
+                link_path="/home",
+                entity_type="support_feedback",
+                entity_id=row.id,
+            )
+
+        db.commit()
+        return {
+            "id": row.id,
+            "kind": row.kind,
+            "subject": row.subject,
+            "status": row.status,
+            "created_at": utc_time(row.created_at),
+        }
+
+    @router.get("/v1/support/feedback")
+    def list_support_feedback(db: DB, member: Actor, limit: int = 30):
+        page_limit = min(100, max(1, limit))
+        stmt = select(SupportFeedback).where(SupportFeedback.tenant_id == member.tenant_id)
+        if member.role != "admin":
+            stmt = stmt.where(SupportFeedback.member_id == member.id)
+        rows = list(
+            db.scalars(stmt.order_by(SupportFeedback.created_at.desc()).limit(page_limit))
+        )
+        return [
+            {
+                "id": r.id,
+                "kind": r.kind,
+                "subject": r.subject,
+                "description": r.description,
+                "page_path": r.page_path,
+                "status": r.status,
+                "created_at": utc_time(r.created_at),
+            }
+            for r in rows
+        ]
 
     return router

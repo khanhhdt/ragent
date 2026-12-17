@@ -3,15 +3,19 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   Camera,
   KeyRound,
+  Keyboard,
+  LayoutGrid,
   Monitor,
   Moon,
   Shield,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
   UserRound,
 } from "lucide-react";
 import { api, auth, json } from "@/lib/api";
+import type { DefaultRoute, DensityMode } from "@/lib/preferences";
 import { queryKeys } from "@/lib/query";
 import type { Profile } from "@/lib/types";
 import { cn, errorMessage, formatRole } from "@/lib/utils";
@@ -21,7 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ErrorAlert, Spinner } from "@/components/ui/empty";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 
@@ -39,6 +43,12 @@ export function ProfileDialog({
   email,
   themeMode,
   onSelectTheme,
+  densityMode = "comfortable",
+  onSelectDensity,
+  defaultRoute = "/home",
+  onSelectDefaultRoute,
+  onOpenOnboarding,
+  onOpenShortcuts,
   onProfileChange,
 }: {
   open: boolean;
@@ -49,6 +59,12 @@ export function ProfileDialog({
   email?: string;
   themeMode: ThemeMode;
   onSelectTheme: (mode: ThemeMode) => void;
+  densityMode?: DensityMode;
+  onSelectDensity?: (mode: DensityMode) => void;
+  defaultRoute?: DefaultRoute;
+  onSelectDefaultRoute?: (route: DefaultRoute) => void;
+  onOpenOnboarding?: () => void;
+  onOpenShortcuts?: () => void;
   onProfileChange: (next: Profile) => void;
 }) {
   const queryClient = useQueryClient();
@@ -410,6 +426,108 @@ export function ProfileDialog({
                 })}
               </div>
             </div>
+
+            {onSelectDensity && (
+              <div className="space-y-2">
+                <span className="block text-sm font-medium text-foreground">Mật độ hiển thị</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      {
+                        id: "comfortable",
+                        label: "Thoải mái",
+                        hint: "Khoảng cách rộng, dễ đọc",
+                      },
+                      {
+                        id: "compact",
+                        label: "Gọn gàng",
+                        hint: "Hiển thị nhiều dữ liệu hơn",
+                      },
+                    ] as const
+                  ).map(({ id, label, hint }) => {
+                    const active = densityMode === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onSelectDensity(id)}
+                        className={cn(
+                          "flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors",
+                          active
+                            ? "border-primary bg-primary-soft text-primary-soft-foreground"
+                            : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground",
+                        )}
+                      >
+                        <LayoutGrid className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span className="min-w-0">
+                          <strong className="block text-xs font-semibold text-foreground">
+                            {label}
+                          </strong>
+                          <span className="block text-[11px] text-muted-foreground">{hint}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {onSelectDefaultRoute && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="pref-default-route"
+                  className="block text-sm font-medium text-foreground"
+                >
+                  Trang mở mặc định
+                </label>
+                <Select
+                  id="pref-default-route"
+                  value={defaultRoute}
+                  onChange={(e) => onSelectDefaultRoute(e.target.value as DefaultRoute)}
+                >
+                  <option value="/home">Tổng quan công việc</option>
+                  {profile.features.rag && <option value="/ask">Hỏi đáp &amp; Tìm kiếm</option>}
+                  {profile.features.rag && <option value="/docs">Thư viện tài liệu</option>}
+                  {profile.features.agent && <option value="/requests">Yêu cầu nghiệp vụ</option>}
+                </Select>
+              </div>
+            )}
+
+            {(onOpenOnboarding || onOpenShortcuts) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {onOpenOnboarding && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="gap-1.5 text-xs"
+                    onClick={() => {
+                      onClose();
+                      onOpenOnboarding();
+                    }}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Xem lại hướng dẫn người mới
+                  </Button>
+                )}
+                {onOpenShortcuts && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="gap-1.5 text-xs"
+                    onClick={() => {
+                      onClose();
+                      onOpenShortcuts();
+                    }}
+                  >
+                    <Keyboard className="h-3.5 w-3.5" />
+                    Bảng phím tắt (?)
+                  </Button>
+                )}
+              </div>
+            )}
 
             <div className="flex justify-end border-t border-border pt-4">
               <Button variant="outline" onClick={onClose}>

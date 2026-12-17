@@ -21,7 +21,17 @@ from ragent.ingestion.persistence import (
     unique_document_title,
 )
 from ragent.jobs import enqueue
-from ragent.models import Document, DocumentGrant, DocumentTag, DocumentVersion, Job, Member, SourceDocument, utc_time
+from ragent.models import (
+    Document,
+    DocumentBookmark,
+    DocumentGrant,
+    DocumentTag,
+    DocumentVersion,
+    Job,
+    Member,
+    SourceDocument,
+    utc_time,
+)
 from ragent.notifications import notify_document_shared
 from ragent.security import permitted_versions, readable_documents
 
@@ -226,6 +236,16 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             for target_id, error in rows:
                 errors_by_version.setdefault(target_id, error)
 
+        bookmarked_ids = set(
+            db.scalars(
+                select(DocumentBookmark.document_id).where(
+                    DocumentBookmark.tenant_id == member.tenant_id,
+                    DocumentBookmark.member_id == member.id,
+                    DocumentBookmark.document_id.in_([doc.id for doc in docs]),
+                )
+            )
+        ) if docs else set()
+
         results = []
         for doc in docs:
             latest = versions.get(doc.latest_version_id) if doc.latest_version_id else None
@@ -237,6 +257,7 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
                 "active_version_id": doc.active_version_id,
                 "latest_version_id": doc.latest_version_id, "status": latest.status if latest else "queued",
                 "can_manage": can_manage,
+                "bookmarked": doc.id in bookmarked_ids,
                 "media_type": display_version.media_type if display_version else None,
                 "source_id": sources_by_doc.get(doc.id),
                 "category": doc.category,
@@ -313,7 +334,7 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             .where(*criteria)
             .group_by(Document.active_version_id.is_not(None), DocumentVersion.status)
         )
-        counts = {"total": 0, "ready": 0, "processing": 0, "queued": 0, "failed": 0}
+        counts = {"total": 0, "ready": 0, "processing": 0, "queued": 0, "failed": 0, "bookmarked": 0}
         for has_active, latest_status, amount in rows:
             counts["total"] += amount
             if has_active:
@@ -321,6 +342,19 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             bucket = latest_status or "queued"
             if bucket in {"processing", "queued", "failed"}:
                 counts[bucket] += amount
+        counts["bookmarked"] = int(
+            db.scalar(
+                select(func.count(Document.id))
+                .join(
+                    DocumentBookmark,
+                    (DocumentBookmark.document_id == Document.id)
+                    & (DocumentBookmark.member_id == member.id)
+                    & (DocumentBookmark.tenant_id == member.tenant_id),
+                )
+                .where(*criteria)
+            )
+            or 0
+        )
         return counts
 
     @router.get("/v1/documents")
@@ -332,10 +366,19 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
         limit: int = 100,
         q: str | None = None,
         status: str | None = None,
+        bookmarked: bool = False,
     ):
         page_offset = max(0, offset)
         page_limit = min(200, max(1, limit))
         criteria = list(readable_documents(member))
+        if bookmarked:
+            criteria.append(
+                exists().where(
+                    DocumentBookmark.document_id == Document.id,
+                    DocumentBookmark.member_id == member.id,
+                    DocumentBookmark.tenant_id == member.tenant_id,
+                )
+            )
         search = q.strip().casefold() if q and q.strip() else None
         if search:
             escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

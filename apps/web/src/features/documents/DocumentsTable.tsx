@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import {
   ArrowUpRight,
+  Bookmark,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -46,12 +47,16 @@ export function DocumentsTable({
   busy,
   searchTerm,
   statusFilter,
+  bookmarkedOnly = false,
+  bookmarkedCount = 0,
   hasActiveSearch,
   selectedIds,
   showToolbarUpload = false,
   onUploadFiles,
   onSearchChange,
   onStatusFilterChange,
+  onToggleBookmarkedOnly,
+  onToggleBookmark,
   onRefresh,
   onOffsetChange,
   onSelectedIdsChange,
@@ -73,12 +78,16 @@ export function DocumentsTable({
   busy: boolean;
   searchTerm: string;
   statusFilter: string;
+  bookmarkedOnly?: boolean;
+  bookmarkedCount?: number;
   hasActiveSearch: boolean;
   selectedIds: string[];
   showToolbarUpload?: boolean;
   onUploadFiles?: (files: File[]) => void;
   onSearchChange: (value: string) => void;
   onStatusFilterChange: (value: string) => void;
+  onToggleBookmarkedOnly?: () => void;
+  onToggleBookmark?: (doc: DocumentRow) => void;
   onRefresh: () => void;
   onOffsetChange: (nextOffset: number) => void;
   onSelectedIdsChange: (updater: (prev: string[]) => string[]) => void;
@@ -113,6 +122,23 @@ export function DocumentsTable({
   function renderActionMenu(doc: DocumentRow) {
     return (
       <div className="flex items-center justify-end gap-1">
+        {onToggleBookmark && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn(
+              "h-8 w-8",
+              doc.bookmarked
+                ? "text-warning hover:text-warning"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+            aria-label={doc.bookmarked ? `Bỏ đánh dấu ${doc.title}` : `Đánh dấu ${doc.title}`}
+            title={doc.bookmarked ? "Bỏ đánh dấu tài liệu" : "Đánh dấu tài liệu hay dùng"}
+            onClick={() => onToggleBookmark(doc)}
+          >
+            <Bookmark className={cn("h-4 w-4", doc.bookmarked && "fill-current")} />
+          </Button>
+        )}
         {doc.status === "failed" && doc.can_manage && (
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onRetry(doc)}>
             <RefreshCw className="h-3.5 w-3.5" /> Thử lại
@@ -201,6 +227,30 @@ export function DocumentsTable({
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {onToggleBookmarkedOnly && (
+            <Button
+              variant={bookmarkedOnly ? "default" : "outline"}
+              size="sm"
+              className="gap-1.5"
+              onClick={onToggleBookmarkedOnly}
+              aria-pressed={bookmarkedOnly}
+            >
+              <Bookmark className={cn("h-3.5 w-3.5", bookmarkedOnly && "fill-current")} />
+              <span>Đã đánh dấu</span>
+              {bookmarkedCount > 0 && (
+                <span
+                  className={cn(
+                    "rounded-full px-1.5 text-[11px] font-semibold",
+                    bookmarkedOnly
+                      ? "bg-primary-foreground/20 text-primary-foreground"
+                      : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {bookmarkedCount}
+                </span>
+              )}
+            </Button>
+          )}
           <Select
             aria-label="Lọc trạng thái"
             value={statusFilter}
