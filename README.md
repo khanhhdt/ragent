@@ -2,7 +2,7 @@
 
 Ragent là demo nội bộ cho tìm kiếm tài liệu có phân quyền, hỏi đáp có trích dẫn và quy trình mua hàng có quản lý phê duyệt. Kiến trúc và mục tiêu ban đầu nằm trong [PROJECT_PLAN.md](PROJECT_PLAN.md).
 
-Hướng dẫn cài ba cấu hình on-prem và kiểm thử theo chặng nằm trong [tài liệu pilot](docs/pilot.md).
+Triển khai môi trường production tách biệt nằm trong [docker-compose.prod.yml](docker-compose.prod.yml) và mẫu cấu hình [.env.prod.example](.env.prod.example).
 
 ## Chạy demo
 

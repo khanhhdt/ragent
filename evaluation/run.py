@@ -468,22 +468,22 @@ def main():
     parser.add_argument("--modes", help="Comma-separated modes: bm25,vector,hybrid,hybrid_rerank")
     parser.add_argument("--save-traces", type=Path, help="Save per-case RAG traces (JSON) for RAGAS evaluation")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--operator-id", help="Member ID of the authorized pilot operator")
+    parser.add_argument("--operator-id", help="Member ID of the authorized production operator")
     parser.add_argument("--member-id", help="Member ID to run evaluation as (demo/local CLI)")
     args = parser.parse_args()
     services = configure(Settings())
     if not services.settings.rag_enabled:
         parser.error("Evaluation requires a RAG-enabled deployment")
-    if services.settings.deployment == "pilot" and not args.operator_id:
-        parser.error("--operator-id is required in pilot")
+    if services.settings.deployment == "prod" and not args.operator_id:
+        parser.error("--operator-id is required in prod")
     requested_modes = [m.strip() for m in args.modes.split(",") if m.strip()] if args.modes else None
     with services.sessions() as db:
         member_id = args.member_id or args.operator_id or demo_id("membership", "operator")
         member = db.get(Member, member_id)
         if member is None or not member.active:
             parser.error("Seed an active member/operator account before running evaluation")
-        if services.settings.deployment == "pilot" and member.role != "operator":
-            parser.error("Pilot evaluation requires an active operator account")
+        if services.settings.deployment == "prod" and member.role != "operator":
+            parser.error("Production evaluation requires an active operator account")
         traces: list[dict] | None = [] if args.save_traces else None
         report = evaluate(
             db,

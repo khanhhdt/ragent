@@ -8,7 +8,7 @@ Khi rollback phiên bản ứng dụng, trỏ `RAGENT_IMAGE` và `RAGENT_WEB_IMA
 
 ## Chuyển sang BM25 trong Qdrant
 
-Collection từ bản dùng OpenSearch chỉ có dense vector. Đặt `INDEX_NAME` mới để tạo collection có hai trường vector `dense` và `bm25`. Reindex đọc metadata từ PostgreSQL và file gốc từ object storage với cùng cấu hình embedding đang phục vụ. Các lệnh dưới đây dùng Compose demo. Với pilot, dùng `infra/pilot.sh` cùng profile có RAG và image mới tương ứng.
+Collection từ bản dùng OpenSearch chỉ có dense vector. Đặt `INDEX_NAME` mới để tạo collection có hai trường vector `dense` và `bm25`. Reindex đọc metadata từ PostgreSQL và file gốc từ object storage với cùng cấu hình embedding đang phục vụ. Các lệnh dưới đây dùng Compose dev/demo; với production, chạy cùng `docker compose -f docker-compose.prod.yml --env-file .env.prod`.
 
 1. Sao lưu cấu hình hiện tại và ghi lại tên collection, image backend và cấu hình Compose cũ để rollback.
 2. Build image mới và tạm dừng worker trong lúc chốt dữ liệu. API cũ tiếp tục đọc collection cũ trong khi job mới chờ trong PostgreSQL.

@@ -51,7 +51,7 @@ def configure(settings: Settings) -> Services:
         elif settings.reranker_model:
             reranker = Reranker(
                 settings.reranker_model, settings.reranker_revision, settings.model_device,
-                local_only=settings.deployment == "pilot" or settings.reranker_model.startswith("/"),
+                local_only=settings.deployment == "prod" or settings.reranker_model.startswith("/"),
                 backend=settings.model_backend, num_requests=settings.openvino_infer_streams,
             )
         rag = RAG(indexes, embedder, gateway, settings, reranker)

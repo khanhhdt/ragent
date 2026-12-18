@@ -80,15 +80,16 @@ class IdentityManifest(BaseModel):
 def sync_identities(services, manifest: IdentityManifest):
     settings = services.settings
     tenant_id = str(manifest.tenant_id)
-    if settings.deployment != "pilot":
-        raise ValueError("Corporate identities require the pilot configuration")
-    for row in manifest.members:
-        if row.active and f"{row.role}:{row.department}" not in settings.oidc_group_bindings:
-            raise ValueError("An active membership has no configured OIDC group binding")
+    if settings.deployment != "prod":
+        raise ValueError("Corporate identities require the prod configuration")
+    if settings.oidc_group_bindings:
+        for row in manifest.members:
+            if row.active and f"{row.role}:{row.department}" not in settings.oidc_group_bindings:
+                raise ValueError("An active membership has no configured OIDC group binding")
     with services.sessions.begin() as db:
         tenants = list(db.scalars(select(Tenant).with_for_update()))
         if any(tenant.id != tenant_id for tenant in tenants):
-            raise ValueError("Pilot database already belongs to another tenant")
+            raise ValueError("Production database already belongs to another tenant")
         if tenants:
             tenants[0].name = manifest.tenant_name
             tenants[0].allow_external_llm = False

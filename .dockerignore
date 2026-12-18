@@ -8,5 +8,6 @@
 **/node_modules
 **/dist
 artifacts
-.env.pilot
-.env.pilot.*
+.env.prod
+.env.prod.*
+backups

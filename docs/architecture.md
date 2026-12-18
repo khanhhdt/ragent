@@ -8,7 +8,7 @@ flowchart LR
     API --> S3[(SeaweedFS S3)]
     API --> Q[("Qdrant · dense + BM25")]
     API --> Model[LLM gateway]
-    Model -->|Pilot SSH forward| vLLM[Internal vLLM]
+    Model -->|Internal LAN / Tailscale| vLLM[Internal vLLM]
     Source[Versioned source manifest] -->|Sync and ACL snapshot| PG
     PG -->|Job queue| Worker
     Worker -->|parse OCR and embed| S3
@@ -48,4 +48,4 @@ uv run python -c 'import json; from ragent.api import create_app; print(json.dum
 
 Giả định v1 gồm một API replica, nhiều worker có thể lấy job bằng khóa hàng PostgreSQL, một nhà cung cấp LLM mỗi môi trường và bucket nội bộ. Redis, Kubernetes, bộ lập kế hoạch agent mở và routing nhiều provider là các hướng mở rộng khi có nhu cầu đo được.
 
-Xem cấu hình dịch vụ và các bước kiểm thử của ba profile trong [hướng dẫn pilot](pilot.md).
+Xem cấu hình dịch vụ production trong [docker-compose.prod.yml](../docker-compose.prod.yml) và [.env.prod.example](../.env.prod.example).

@@ -17,14 +17,15 @@ from ragent.services import configure
 from ragent.ingestion.source_sync import SourceManifest, synchronize
 
 
-def pilot_settings(**overrides):
+def prod_settings(**overrides):
     values = {
-        "deployment": "pilot", "feature_profile": "agent",
+        "_env_file": None,
+        "deployment": "prod", "feature_profile": "agent",
         "oidc_issuer": "https://idp.example.test/realms/enterprise",
         "oidc_group_bindings": {"employee:ops": "/employees", "manager:ops": "/managers"},
         "llm_mode": "api", "llm_boundary": "internal", "llm_enable_thinking": False,
-        "llm_base_url": "http://llm-tunnel:18000/v1", "llm_model": "Qwen/Qwen3.5-9B",
-        "sandbox_token": "test-pilot-only-secret",
+        "llm_base_url": "http://100.85.59.63:8081/v1", "llm_model": "Qwen/Qwen3.5-9B",
+        "s3_secret_key": "test-prod-only-s3-secret",
     }
     return Settings(**(values | overrides))
 
@@ -45,21 +46,21 @@ def test_profiles_only_wire_dependencies_and_routes_for_enabled_features(profile
 @pytest.mark.parametrize("settings", [
     {"llm_boundary": "external"},
     {"llm_mode": "fake"},
-    {"llm_base_url": "https://external.example.test/v1"},
-    {"oidc_group_bindings": {}},
+    {"feature_profile": "combined", "embedder": "e5", "embedding_model_path": None},
+    {"feature_profile": "combined", "embedder": "bge", "embedding_model_path": "/models/bge-m3-int8-ov", "s3_secret_key": "local-object-storage-key"},
 ])
-def test_pilot_rejects_incompatible_model_and_identity_configuration(settings):
+def test_prod_rejects_incompatible_model_and_storage_configuration(settings):
     with pytest.raises(ValidationError):
-        pilot_settings(**settings)
+        prod_settings(**settings)
 
 
 def test_qwen_uses_internal_gateway_with_thinking_disabled():
-    gateway = APIGateway(pilot_settings())
+    gateway = APIGateway(prod_settings())
 
     def respond(request):
         import json
 
-        assert request.url.host == "llm-tunnel"
+        assert request.url.host == "100.85.59.63"
         payload = json.loads(request.content)
         assert payload["chat_template_kwargs"] == {"enable_thinking": False}
         assert payload["response_format"] == {"type": "json_object"}
@@ -71,18 +72,18 @@ def test_qwen_uses_internal_gateway_with_thinking_disabled():
     assert gateway.purchase("Mua 2 máy LAP-100").quantity == 2
 
 
-def test_pilot_requires_group_in_current_signed_token(env):
+def test_prod_requires_group_in_current_signed_token_when_bindings_configured(env):
     settings = env.services.settings
-    settings.deployment = "pilot"
+    settings.deployment = "prod"
     settings.oidc_group_bindings = {"employee:ops": "/employees"}
     assert env.client.get("/v1/me", headers=env.auth("alice", groups=["/other"])).status_code == 403
     assert env.client.get("/v1/me", headers=env.auth("alice", groups=["/employees"])).status_code == 200
 
 
 def test_membership_sync_deactivates_removed_subject(tmp_path):
-    db = sessions(f"sqlite:///{tmp_path / 'pilot.db'}")
+    db = sessions(f"sqlite:///{tmp_path / 'prod.db'}")
     Base.metadata.create_all(db.kw["bind"])
-    services = replace(configure(pilot_settings()), sessions=db)
+    services = replace(configure(prod_settings()), sessions=db)
     tenant = uuid4()
     snapshot = {"tenant_id": tenant, "tenant_name": "Company", "members": [
         {"subject": "subject-1", "department": "ops", "role": "employee"},

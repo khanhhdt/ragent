@@ -216,8 +216,6 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-      sandbox:
-        condition: service_started
     volumes:
       - worker_model_cache:/home/app/model-cache
       - ${RAGENT_MODEL_DIR:-./artifacts/models}:/models:ro
@@ -229,6 +227,7 @@ services:
 
   sandbox:
     <<: *app
+    profiles: ["sandbox"]
     command: ["uvicorn", "ragent.sandbox:create_app", "--factory", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     depends_on:
       migrate:

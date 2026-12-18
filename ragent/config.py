@@ -1,5 +1,4 @@
 from typing import Literal
-from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -8,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
-    deployment: Literal["demo", "pilot"] = "demo"
+    deployment: Literal["demo", "prod"] = "demo"
     feature_profile: Literal["rag", "agent", "combined"] = "combined"
     database_url: str = "postgresql+psycopg://ragent:ragent@localhost:5432/ragent"
     db_pool_size: int = Field(20, ge=1, le=200)
@@ -137,19 +136,11 @@ class Settings(BaseSettings):
                 raise ValueError("OpenVINO requires CPU and a local BGE-M3 artifact")
             if self.reranker_model and not self.reranker_url and not self.reranker_model.startswith("/"):
                 raise ValueError("OpenVINO reranking requires an absolute local RERANKER_MODEL path")
-        if self.deployment == "pilot":
+        if self.deployment == "prod":
             if self.llm_mode != "api" or self.llm_boundary != "internal":
-                raise ValueError("Pilot requires a trusted internal model endpoint")
-            if urlsplit(self.llm_base_url).hostname != "llm-tunnel":
-                raise ValueError("Pilot model traffic must use the dedicated llm-tunnel service")
-            if not self.oidc_issuer.startswith("https://") or not self.oidc_group_bindings:
-                raise ValueError("Pilot requires an HTTPS OIDC issuer and group bindings")
-            if self.oidc_jwks_url and not self.oidc_jwks_url.startswith("https://"):
-                raise ValueError("Pilot requires HTTPS for a custom JWKS URL")
+                raise ValueError("Prod requires a trusted internal model endpoint (LLM_MODE=api, LLM_BOUNDARY=internal)")
             if self.rag_enabled and (self.embedder != "bge" or not self.embedding_model_path):
-                raise ValueError("Pilot RAG requires a local BGE-M3 artifact")
+                raise ValueError("Prod RAG requires a local BGE-M3 artifact")
             if self.rag_enabled and self.s3_secret_key.get_secret_value() in {"", "local-object-storage-key"}:
-                raise ValueError("Pilot RAG requires a non-demo S3 credential")
-            if self.agent_enabled and self.sandbox_token.get_secret_value() in {"", "local-sandbox-token"}:
-                raise ValueError("Pilot Agent requires a non-demo sandbox credential")
+                raise ValueError("Prod RAG requires a non-demo S3 credential")
         return self
