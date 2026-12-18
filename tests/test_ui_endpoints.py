@@ -147,9 +147,9 @@ def test_document_duplicate_naming_version_rename_recency_order_and_global_summa
 
     # 3. /v1/documents/summary counts across ALL readable docs (not just page size=2) and obeys ACL.
     summary = env.client.get("/v1/documents/summary", headers=headers).raise_for_status().json()
-    assert summary == {"total": 3, "ready": 2, "processing": 0, "queued": 1, "failed": 0}
+    assert summary == {"total": 3, "ready": 2, "processing": 0, "queued": 1, "failed": 0, "bookmarked": 0}
     bob_summary = env.client.get("/v1/documents/summary", headers=env.auth("bob")).raise_for_status().json()
-    assert bob_summary == {"total": 0, "ready": 0, "processing": 0, "queued": 0, "failed": 0}
+    assert bob_summary == {"total": 0, "ready": 0, "processing": 0, "queued": 0, "failed": 0, "bookmarked": 0}
 
     # 4. Uploading a new version replaces the document's title with the revised filename and moves it to top of page 1.
     env.client.post(

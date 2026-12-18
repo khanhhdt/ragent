@@ -135,7 +135,7 @@ Mô-đun có thể được tách thành dịch vụ riêng khi đo được nhu
 | Database | PostgreSQL | Metadata, ACL, workflow state |
 | Queue | PostgreSQL | Dùng hàng đợi hiện có và đo tải trước khi tách |
 | Object storage | SeaweedFS tương thích S3 | Lưu tài liệu gốc trong phạm vi triển khai |
-| LLM | API model, vLLM self-host model | Chuẩn hóa hợp đồng gọi model và tách cấu hình theo môi trường |
+| LLM | OpenAI-compatible API, vLLM self-host GPU | Chuẩn hóa hợp đồng gọi model và tách cấu hình theo môi trường |
 | Observability | OpenTelemetry, Jaeger, Prometheus, Grafana | Tracing và metrics |
 | Deployment | Docker Compose, GitHub Actions | Giảm độ phức tạp ban đầu |
 | Testing | pytest | Unit, integration, load test |
