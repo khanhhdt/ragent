@@ -135,3 +135,27 @@ def test_evaluations_datasets_endpoint_requires_operator(env):
     ok = env.client.get("/v1/evaluations/datasets", headers=env.auth("operator"))
     assert ok.status_code == 200
     assert isinstance(ok.json(), list)
+
+
+def test_ci_real_subset_manifest_and_golden_consistency():
+    corpus_path = Path("evaluation/ci/corpus-real-subset.json")
+    golden_path = Path("evaluation/ci/golden-real-subset.json")
+    corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+    suite = Corpus.model_validate_json(golden_path.read_bytes())
+
+    assert len(corpus["documents"]) >= 5
+    titles = set()
+    for entry in corpus["documents"]:
+        file_path = corpus_path.parent / entry["path"]
+        assert file_path.is_file() and file_path.stat().st_size > 0, f"Missing CI document: {file_path}"
+        titles.add(entry["title"])
+
+    answerable = [case for case in suite.cases if case.relevant_titles]
+    assert len(answerable) >= 10
+    for case in answerable:
+        assert set(case.relevant_titles).issubset(titles)
+
+    # CI subfolder must not clutter the UI's top-level evaluation dataset list
+    listed_ids = {item["id"] for item in list_datasets("evaluation")}
+    assert "golden-real-subset" not in listed_ids
+    assert "corpus-real-subset" not in listed_ids

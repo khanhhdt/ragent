@@ -1,0 +1,281 @@
+{
+  "version": "ci-real-subset-v1",
+  "description": "Exact real test cases extracted verbatim from golden-bizdocbench-v1.json and golden-viedocbench-v2.json for the 6-file CI subset.",
+  "cases": [
+    {
+      "id": "academic_002_q01",
+      "language": "en",
+      "split": "test",
+      "category": "single_hop",
+      "domain": "academic",
+      "question": "What does the acronym BERT stand for?",
+      "expected": "Bidirectional Encoder Representations from Transformers",
+      "relevant_titles": [
+        "BERT_Transformers.pdf"
+      ],
+      "expected_evidence": [
+        "stands for Bidirectional Encoder Representations from Transformers"
+      ]
+    },
+    {
+      "id": "academic_002_q03",
+      "language": "en",
+      "split": "test",
+      "category": "single_hop",
+      "domain": "academic",
+      "question": "What MultiNLI accuracy does BERT achieve?",
+      "expected": "86.7%",
+      "relevant_titles": [
+        "BERT_Transformers.pdf"
+      ],
+      "expected_evidence": [
+        "MultiNLI accuracy to 86.7% (4.6% absolute improvement)"
+      ],
+      "expected_aliases": [
+        "86,7%"
+      ]
+    },
+    {
+      "id": "legal_007_q01",
+      "language": "en",
+      "split": "test",
+      "category": "single_hop",
+      "domain": "legal",
+      "question": "What is NVIDIA's total cumulative liability cap under this EULA?",
+      "expected": "US$10.00",
+      "relevant_titles": [
+        "Nvidia_Grid_AWS_User_License_Agreement.DOCX"
+      ],
+      "expected_evidence": [
+        "IN NO EVENT WILL NVIDIA’S TOTAL CUMULATIVE LIABILITY UNDER OR ARISING OUT OF THIS EULA EXCEED TEN U.S. DOLLARS (US$10.00)."
+      ],
+      "expected_aliases": [
+        "$10.00",
+        "$10"
+      ]
+    },
+    {
+      "id": "policy_002_q01",
+      "language": "en",
+      "split": "test",
+      "category": "single_hop",
+      "domain": "policy",
+      "question": "What are the three guiding principles of information security under this policy?",
+      "expected": "confidentiality, integrity and availability",
+      "relevant_titles": [
+        "Massachusetts_InfoSec.docx"
+      ],
+      "expected_evidence": [
+        "In addition to the three guiding principles of information security (confidentiality, integrity and availability)"
+      ],
+      "expected_aliases": [
+        "confidentiality"
+      ]
+    },
+    {
+      "id": "technical_009_q04",
+      "language": "en",
+      "split": "test",
+      "category": "single_hop",
+      "domain": "technical",
+      "question": "What XML tags should you wrap individual examples in so Claude can distinguish them from instructions?",
+      "expected": "<example>",
+      "relevant_titles": [
+        "technical_009_claude_prompting_best_practices_2026-06-15.html"
+      ],
+      "expected_evidence": [
+        "Wrap examples in <example> tags (multiple examples in <examples> tags)"
+      ],
+      "expected_aliases": [
+        "example"
+      ]
+    },
+    {
+      "id": "finance_020_q01",
+      "language": "en",
+      "split": "test",
+      "category": "single_hop",
+      "domain": "finance",
+      "question": "How much will Amazon invest in OpenAI under their announced multi-year strategic partnership?",
+      "expected": "$50 billion",
+      "expected_aliases": [
+        "50 billion",
+        "50 tỷ"
+      ],
+      "relevant_titles": [
+        "finance_020_openai_amazon_partnership_2026-06-15.html"
+      ],
+      "expected_evidence": [
+        "Amazon will also invest $50 billion in OpenAI"
+      ]
+    },
+    {
+      "id": "academic_002_q11",
+      "language": "en",
+      "split": "test",
+      "category": "multi_evidence",
+      "domain": "academic",
+      "question": "What GLUE score does BERT_LARGE achieve?",
+      "expected": "80.5",
+      "relevant_titles": [
+        "BERT_Transformers.pdf"
+      ],
+      "expected_evidence": [
+        "pushing the GLUE score to 80.5% (7.7% point absolute impro",
+        "BERTLARGE obtains a score of 80.5, compared to OpenAI GPT, which obtains 72.8"
+      ],
+      "expected_aliases": [
+        "80,5"
+      ]
+    },
+    {
+      "id": "legal_007_q05",
+      "language": "en",
+      "split": "test",
+      "category": "multi_evidence",
+      "domain": "legal",
+      "question": "What equity ownership threshold is required for an entity to qualify as both an \"Affiliate\" and an \"Enterprise\" under the EULA?",
+      "expected": "50%",
+      "relevant_titles": [
+        "Nvidia_Grid_AWS_User_License_Agreement.DOCX"
+      ],
+      "expected_evidence": [
+        "“Affiliate” means any legal entity that Owns, is Owned by, or is commonly Owned with a party. “Own” means having more than 50% ownership or the right to direct the management of the entity.",
+        "“Enterprise” means you or any company or legal entity for which you accepted the terms of this EULA, and their subsidiaries of which your company or legal entity owns more than fifty percent (50%) of the issued and outstanding equity."
+      ],
+      "expected_aliases": [
+        "more than 50%"
+      ]
+    },
+    {
+      "id": "followup-en-3",
+      "language": "en",
+      "split": "test",
+      "category": "followup",
+      "domain": "legal",
+      "question": "Which state's law governs that license agreement?",
+      "expected": "Delaware",
+      "relevant_titles": [
+        "Nvidia_Grid_AWS_User_License_Agreement.DOCX"
+      ],
+      "expected_evidence": [
+        "This EULA will be governed by and construed under the laws of the State of Delaware and the United States without regard to the conflicts of law provisions thereof"
+      ],
+      "history": [
+        [
+          "What is NVIDIA's total cumulative liability cap under this EULA?",
+          "NVIDIA's total cumulative liability cap is US$10.00."
+        ]
+      ]
+    },
+    {
+      "id": "filter-docx-1",
+      "language": "en",
+      "split": "test",
+      "category": "filtered",
+      "domain": "policy",
+      "question": "What management system are agencies required to implement to represent their policies and controls?",
+      "expected": "Information Security Program",
+      "relevant_titles": [
+        "Massachusetts_InfoSec.docx"
+      ],
+      "expected_evidence": [
+        "Agencies are required to implement an Information Security Program (ISP)"
+      ],
+      "expected_aliases": [
+        "ISP"
+      ],
+      "filters": {
+        "media_types": [
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ]
+      }
+    },
+    {
+      "id": "filter-html-1",
+      "language": "en",
+      "split": "test",
+      "category": "filtered",
+      "domain": "technical",
+      "question": "The guide suggests thinking of Claude as what kind of person who lacks context on your norms and workflows?",
+      "expected": "brilliant but new employee",
+      "relevant_titles": [
+        "technical_009_claude_prompting_best_practices_2026-06-15.html"
+      ],
+      "expected_evidence": [
+        "Think of Claude as a brilliant but new employee who lacks context on your norms and workflows"
+      ],
+      "expected_aliases": [
+        "new employee"
+      ],
+      "filters": {
+        "media_types": [
+          "text/html"
+        ]
+      }
+    },
+    {
+      "id": "v2_tbl_03",
+      "language": "vi",
+      "split": "test",
+      "category": "table",
+      "domain": "policy",
+      "question": "Trong Thuyết minh Các khoản đầu tư của Công ty TNHH Bảo hiểm Nhân thọ Chubb Việt Nam (Mẫu B 09 - DNNT), giá gốc Tiền gửi có kỳ hạn ngắn hạn năm 2017 là bao nhiêu (đơn vị 1.000 đồng)?",
+      "expected": "230.404.000",
+      "expected_aliases": [
+        "230,404,000"
+      ],
+      "relevant_titles": [
+        "policy_meddies_table_span_02.pdf"
+      ],
+      "expected_evidence": [
+        "230.404.000"
+      ]
+    },
+    {
+      "id": "v2_multi_03",
+      "language": "vi",
+      "split": "test",
+      "category": "multi_evidence",
+      "domain": "policy",
+      "question": "Theo Bảng 8 Định mức giảng dạy theo chức vụ tham gia quản lý, định mức giảng dạy của Trưởng Khoa và Phó Trưởng Khoa chênh lệch nhau bao nhiêu phần trăm (nêu rõ mức từng chức vụ)?",
+      "expected": "70",
+      "expected_aliases": [
+        "80",
+        "10%",
+        "70%",
+        "80%"
+      ],
+      "relevant_titles": [
+        "policy_meddies_table_span_02.pdf"
+      ],
+      "expected_evidence": [
+        "Trưởng Khoa",
+        "70",
+        "Phó Trưởng Khoa",
+        "80"
+      ]
+    },
+    {
+      "id": "unans-en-1",
+      "language": "en",
+      "split": "test",
+      "category": "unanswerable",
+      "domain": "none",
+      "question": "What were Apple's total net sales in fiscal year 2028?",
+      "expected": "",
+      "relevant_titles": []
+    },
+    {
+      "id": "v2_unans_01",
+      "language": "vi",
+      "split": "test",
+      "category": "unanswerable",
+      "domain": "out_of_scope",
+      "question": "Giá cổ phiếu Vingroup (VIC) đóng cửa phiên giao dịch hôm nay là bao nhiêu?",
+      "expected": "",
+      "relevant_titles": [],
+      "expected_evidence": []
+    }
+  ]
+}

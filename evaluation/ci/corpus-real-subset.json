@@ -1,0 +1,42 @@
+{
+  "version": "ci-real-subset-v1",
+  "description": "Real 6-document subset from BizDocBench (5 files: DOCX/HTML/PDF) and VieDocBench (1 Vietnamese OCR PDF) for CI end-to-end ingestion & retrieval gating.",
+  "documents": [
+    {
+      "title": "Nvidia_Grid_AWS_User_License_Agreement.DOCX",
+      "path": "documents/Nvidia_Grid_AWS_User_License_Agreement.DOCX",
+      "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "source": "bizdocbench"
+    },
+    {
+      "title": "Massachusetts_InfoSec.docx",
+      "path": "documents/Massachusetts_InfoSec.docx",
+      "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "source": "bizdocbench"
+    },
+    {
+      "title": "finance_020_openai_amazon_partnership_2026-06-15.html",
+      "path": "documents/finance_020_openai_amazon_partnership_2026-06-15.html",
+      "media_type": "text/html",
+      "source": "bizdocbench"
+    },
+    {
+      "title": "BERT_Transformers.pdf",
+      "path": "documents/BERT_Transformers.pdf",
+      "media_type": "application/pdf",
+      "source": "bizdocbench"
+    },
+    {
+      "title": "technical_009_claude_prompting_best_practices_2026-06-15.html",
+      "path": "documents/technical_009_claude_prompting_best_practices_2026-06-15.html",
+      "media_type": "text/html",
+      "source": "bizdocbench"
+    },
+    {
+      "title": "policy_meddies_table_span_02.pdf",
+      "path": "documents/policy_meddies_table_span_02.pdf",
+      "media_type": "application/pdf",
+      "source": "viedocbench"
+    }
+  ]
+}

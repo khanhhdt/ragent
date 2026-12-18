@@ -53,8 +53,9 @@ jobs:
           RAGENT_COMPOSE_TEST=1 uv run --locked --extra test pytest -m services --junitxml=artifacts/compose.xml
       - name: Save and check the keyless retrieval baseline
         run: |
-          uv run --locked python -m evaluation.seed
-          docker compose exec -T worker python -m evaluation.run --retrieval-only > artifacts/retrieval.json
+          mkdir -p artifacts
+          uv run --locked python -m evaluation.seed --corpus evaluation/ci/corpus-real-subset.json
+          docker compose exec -T worker python -m evaluation.run --dataset /app/evaluation/ci/golden-real-subset.json --retrieval-only --skip-router > artifacts/retrieval.json
           python -c 'import json; score = json.load(open("artifacts/retrieval.json"))["variants"]["hybrid"]["metrics"]["recall_at_10"]; print("Hybrid Recall@10", score); assert score >= .85'
       - name: Collect test results and logs
         if: always()

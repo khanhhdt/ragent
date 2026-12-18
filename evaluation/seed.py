@@ -1,5 +1,6 @@
 import argparse
 import json
+import mimetypes
 import os
 import time
 from pathlib import Path
@@ -23,24 +24,33 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://localhost:3000")
     parser.add_argument("--oidc", default="http://localhost:8080")
-    parser.add_argument("--corpus", type=Path, default=Path("evaluation/corpus-v1.json"))
+    parser.add_argument("--corpus", type=Path, default=Path("evaluation/ci/corpus-real-subset.json"))
+    parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()
-    corpus = json.loads(args.corpus.read_text())
+    corpus_path = args.corpus.resolve()
+    corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
     token = os.environ.get("RAGENT_TOKEN") or demo_token(args.oidc, "alice")
-    with httpx.Client(base_url=args.base, headers={"Authorization": f"Bearer {token}"}, timeout=30) as api:
-        existing = {entry["title"]: entry for entry in api.get("/v1/documents").raise_for_status().json()}
+    with httpx.Client(base_url=args.base, headers={"Authorization": f"Bearer {token}"}, timeout=60) as api:
+        existing = {entry["title"]: entry for entry in api.get("/v1/documents?limit=200").raise_for_status().json()}
         ids = []
         for entry in corpus["documents"]:
             title = entry["title"]
             if title in existing:
                 doc_id = existing[title]["id"]
             else:
-                response = api.post("/v1/documents", files={"file": (title, entry["text"].encode(), "text/plain")})
+                if "path" in entry:
+                    file_path = (corpus_path.parent / entry["path"]).resolve()
+                    payload = file_path.read_bytes()
+                    media_type = entry.get("media_type") or mimetypes.guess_type(title)[0] or "application/octet-stream"
+                else:
+                    payload = entry["text"].encode("utf-8")
+                    media_type = entry.get("media_type") or "text/plain"
+                response = api.post("/v1/documents", files={"file": (title, payload, media_type)})
                 doc_id = response.raise_for_status().json()["id"]
             api.patch(f"/v1/documents/{doc_id}/acl", json={"departments": ["ops"]}).raise_for_status()
             ids.append(doc_id)
         pending = set(ids)
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + args.timeout
         while pending and time.monotonic() < deadline:
             for doc_id in list(pending):
                 status = api.get(f"/v1/documents/{doc_id}/status").raise_for_status().json()["status"]
