@@ -49,6 +49,7 @@ class HRMConnector(Protocol):
 
 class IAMConnector(Protocol):
     def access_grant(self, tenant_id: str, key: str, proposal: AccessProposal) -> dict: ...
+    def revoke_access_grant(self, tenant_id: str, key: str) -> dict: ...
     def lookup_receipt(self, kind: str, tenant_id: str, key: str, expected_hash: str) -> dict | None: ...
 
 
@@ -105,6 +106,15 @@ class HTTPConnectorAdapter:
 
     def access_grant(self, tenant_id: str, key: str, proposal: AccessProposal) -> dict:
         return self._execute("access", tenant_id, key, proposal.model_dump())
+
+    def revoke_access_grant(self, tenant_id: str, key: str) -> dict:
+        url = f"/access-grants/{tenant_id}/{key}"
+        response = self.http.delete(url)
+        if response.status_code == 404:
+            return {"revoked": True, "already_absent": True}
+        if 400 <= response.status_code < 500 and response.status_code != 429:
+            raise TerminalSandboxError(response.text[:200] or f"IAM revoke rejected ({response.status_code})")
+        return response.raise_for_status().json()
 
     def onboarding(self, tenant_id: str, key: str, proposal: OnboardingProposal) -> dict:
         return self._execute("onboarding", tenant_id, key, proposal.model_dump())

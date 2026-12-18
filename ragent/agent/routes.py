@@ -635,6 +635,57 @@ def create_router(settings, services, DB, Actor, throttle) -> APIRouter:
             raise HTTPException(409, str(error)) from None
         return run_view(db, run, member)
 
+    @router.post("/v1/agent/runs/{run_id}/revoke")
+    def revoke_jit_access(run_id: UUID, db: DB, member: Actor):
+        if member.role not in {"admin", "operator"}:
+            raise HTTPException(403, "Admin or operator role required")
+        run = db.scalar(select(AgentRun).where(
+            AgentRun.id == str(run_id),
+            AgentRun.tenant_id == member.tenant_id,
+        ).with_for_update())
+        if not run:
+            raise HTTPException(404, "Run not found")
+        if run.workflow_id != "access-request" or run.status != "succeeded":
+            raise HTTPException(409, "Only succeeded access-request runs can be revoked")
+        result = dict(run.result or {})
+        if result.get("access_revoked_at"):
+            return run_view(db, run, member)
+
+        iam = get_connectors(services).iam
+        revoke_info: dict = {}
+        if iam is not None and hasattr(iam, "revoke_access_grant"):
+            try:
+                revoke_info = iam.revoke_access_grant(run.tenant_id, run.id) or {}
+            except TerminalSandboxError as error:
+                raise HTTPException(409, str(error)) from None
+        now = utcnow()
+        result["access_revoked_at"] = now.isoformat()
+        if revoke_info.get("keycloak_role"):
+            result["revoked_role"] = revoke_info["keycloak_role"]
+        run.result = result
+        run.updated_at = now
+        audit(
+            db,
+            run,
+            "access_revoked",
+            member.id,
+            details={
+                "grant_id": result.get("grant_id"),
+                "reason": "manual_revoke",
+                **({"keycloak_role": revoke_info["keycloak_role"]} if revoke_info.get("keycloak_role") else {}),
+            },
+        )
+        enqueue_notification(
+            db,
+            run,
+            "access_revoked",
+            {"grant_id": result.get("grant_id"), "reason": "manual_revoke"},
+            recipient_id=run.requester_id,
+            settings=settings,
+        )
+        db.commit()
+        return run_view(db, run, member)
+
     @router.get("/v1/approvals")
     def approvals(
         db: DB,

@@ -386,6 +386,28 @@ services:
       timeout: 3s
       retries: 5
 
+  keycloak-iam-bridge:
+    <<: *app
+    command: ["uvicorn", "ragent.keycloak_iam_bridge:create_app", "--factory", "--host", "0.0.0.0", "--port", "8094", "--no-access-log"]
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://ragent:${POSTGRES_PASSWORD:-ragent-local}@postgres:5432/ragent
+      IAM_CONNECTOR_TOKEN: ${IAM_CONNECTOR_TOKEN:-}
+      KEYCLOAK_ADMIN_URL: ${KEYCLOAK_ADMIN_URL:-http://keycloak:8080}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-ragent}
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-local-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-local-keycloak-admin}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8094/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+
   web:
     image: ${RAGENT_WEB_IMAGE:-ragent/web:local}
     build:

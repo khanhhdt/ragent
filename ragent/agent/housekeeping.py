@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy import delete, select, text
 
+from ragent.agent.connectors import get_connectors
 from ragent.agent.execution import _record_run_metric, audit
 from ragent.agent.notifications import dispatch_notifications, enqueue_notification
 from ragent.models import AgentRun, Approval, NotificationOutbox, RateLimitCounter, utc_time, utcnow
@@ -34,9 +35,10 @@ def expire_all_stale_approvals(services) -> int:
 
 
 def revoke_expired_jit_access(services) -> int:
-    """Automatically mark expired JIT access-request grants as revoked and record audit trail."""
+    """Automatically revoke expired JIT access-request grants on IAM connector and record audit trail."""
     now = utcnow()
     revoked = 0
+    iam = get_connectors(services).iam if getattr(services, "sandbox", None) or getattr(services, "connectors", None) else None
     with services.sessions.begin() as db:
         runs = list(db.scalars(
             select(AgentRun)
@@ -54,10 +56,40 @@ def revoke_expired_jit_access(services) -> int:
             duration_days = int(proposal.get("duration_days") or 7)
             grant_expires_at = utc_time(run.updated_at) + timedelta(days=duration_days)
             if grant_expires_at <= now:
+                revoke_info: dict = {}
+                if iam is not None and hasattr(iam, "revoke_access_grant"):
+                    try:
+                        revoke_info = iam.revoke_access_grant(run.tenant_id, run.id) or {}
+                    except Exception as error:
+                        logger.warning(
+                            "jit_revoke_connector_failed run_id=%s error=%s",
+                            run.id,
+                            type(error).__name__,
+                        )
+                        continue
                 result["access_revoked_at"] = now.isoformat()
+                if revoke_info.get("keycloak_role"):
+                    result["revoked_role"] = revoke_info["keycloak_role"]
                 run.result = result
                 run.updated_at = now
-                audit(db, run, "access_revoked")
+                audit(
+                    db,
+                    run,
+                    "access_revoked",
+                    details={
+                        "grant_id": result.get("grant_id"),
+                        "reason": "jit_expired",
+                        **({"keycloak_role": revoke_info["keycloak_role"]} if revoke_info.get("keycloak_role") else {}),
+                    },
+                )
+                enqueue_notification(
+                    db,
+                    run,
+                    "access_revoked",
+                    {"grant_id": result.get("grant_id"), "reason": "jit_expired"},
+                    recipient_id=run.requester_id,
+                    settings=services.settings,
+                )
                 revoked += 1
     return revoked
 

@@ -43,6 +43,7 @@ EVENT_TITLES: dict[str, str] = {
     "decision_approve": "Yêu cầu đã được phê duyệt",
     "decision_reject": "Yêu cầu đã bị từ chối",
     "run_succeeded": "Yêu cầu nghiệp vụ đã hoàn tất",
+    "access_revoked": "Đã thu hồi quyền truy cập có thời hạn (JIT)",
     "needs_reconciliation": "[KHẨN] Cần Admin đối soát hệ thống đích",
 }
 
